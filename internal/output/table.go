@@ -230,8 +230,28 @@ func flattenField(m protoreflect.Message, fd protoreflect.FieldDescriptor, prefi
 	}
 }
 
+// listColumns names the columns of the few resources whose table the priority list below
+// gets wrong. A VM's name is an id the customer never typed; the name they gave it is its
+// hostname, so that comes first and the id stays beside it for the commands that take it.
+var listColumns = map[protoreflect.FullName][]string{
+	"aes.compute.v1.VirtualMachine": {
+		"hostname", "name", "state", "datacenter_name", "vcpus", "ram_gib", "gpu_model", "gpu_count",
+	},
+}
+
 // selectColumns picks a compact, prioritized set of columns for a list item.
 func selectColumns(desc protoreflect.MessageDescriptor) []protoreflect.FieldDescriptor {
+	if names, ok := listColumns[desc.FullName()]; ok {
+		var cols []protoreflect.FieldDescriptor
+		for _, name := range names {
+			if fd := desc.Fields().ByName(protoreflect.Name(name)); fd != nil && isScalarish(fd) {
+				cols = append(cols, fd)
+			}
+		}
+		if len(cols) > 0 {
+			return cols
+		}
+	}
 	priority := []string{
 		"name", "organization_name", "display_name", "organization_display_name", "id", "invite_id",
 		"host_name", "spec_label", "instance_type", "email", "subject",
