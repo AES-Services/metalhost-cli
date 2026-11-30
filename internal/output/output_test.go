@@ -63,6 +63,58 @@ func TestTableListRendersColumns(t *testing.T) {
 	}
 }
 
+// A VM made in the dashboard has a generated id as its name and the name the customer
+// typed as its hostname, so the table leads with the hostname and keeps the id beside it.
+func TestVMListShowsTheHostnameBesideTheID(t *testing.T) {
+	resp := &computev1.ListVirtualMachinesResponse{
+		VirtualMachines: []*computev1.VirtualMachine{
+			{
+				Name:     "projects/p/virtual-machines/019ee2b2-f92e-7924-a60a-8bbd34cfefc2",
+				Hostname: "akash-validator", State: "RUNNING", DatacenterName: "datacenters/us-dal-1",
+				Vcpus: 4, RamGib: 32, GpuModel: "rtx-4090", GpuCount: 2,
+			},
+			{Name: "projects/p/virtual-machines/web-2", State: "STOPPED", DatacenterName: "datacenters/us-dal-1", Vcpus: 2, RamGib: 8},
+		},
+	}
+	var buf bytes.Buffer
+	if err := Write(&buf, "table", resp); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want a header and two rows, got:\n%s", buf.String())
+	}
+	wantHeader := []string{"HOSTNAME", "NAME", "STATE", "DATACENTER_NAME", "VCPUS", "RAM(GiB)", "GPU_MODEL", "GPU_COUNT"}
+	if got := strings.Fields(lines[0]); strings.Join(got, " ") != strings.Join(wantHeader, " ") {
+		t.Fatalf("header = %v, want %v", got, wantHeader)
+	}
+	wantRow := []string{"akash-validator", "019ee2b2-f92e-7924-a60a-8bbd34cfefc2", "RUNNING", "datacenters/us-dal-1", "4", "32", "rtx-4090", "2"}
+	if got := strings.Fields(lines[1]); strings.Join(got, " ") != strings.Join(wantRow, " ") {
+		t.Fatalf("row = %v, want %v", got, wantRow)
+	}
+	// A VM with no hostname leaves that cell empty and its id stays under NAME.
+	nameAt := strings.Index(lines[0], " NAME ") + 1
+	if nameAt <= 1 || !strings.HasPrefix(lines[2][nameAt:], "web-2") || strings.TrimSpace(lines[2][:nameAt]) != "" {
+		t.Fatalf("a VM without a hostname should have an empty first cell and its id under NAME, got:\n%s", buf.String())
+	}
+}
+
+// Scripts read ids from quiet output, so a hostname must never appear there.
+func TestQuietStillPrintsVMNamesNotHostnames(t *testing.T) {
+	resp := &computev1.ListVirtualMachinesResponse{
+		VirtualMachines: []*computev1.VirtualMachine{
+			{Name: "projects/p/virtual-machines/019ee2b2", Hostname: "akash-validator", State: "RUNNING"},
+		},
+	}
+	var buf bytes.Buffer
+	if err := Write(&buf, "name", resp); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(buf.String()); got != "projects/p/virtual-machines/019ee2b2" {
+		t.Fatalf("quiet output = %q, want the resource name alone", got)
+	}
+}
+
 func TestTableEmptyListIsFriendly(t *testing.T) {
 	var buf bytes.Buffer
 	if err := Write(&buf, "table", &computev1.ListVirtualMachinesResponse{}); err != nil {
