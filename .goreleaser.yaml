@@ -72,6 +72,44 @@ changelog:
       - "^test:"
       - "^chore:"
 
+# Homebrew. Each stable release writes a cask to the tap AES-Services/homebrew-metalhost, so
+# `brew install AES-Services/metalhost/metalhost` installs the archive built above and
+# `brew upgrade` follows new releases. A release candidate does not touch the tap.
+#
+# The release job pushes to the tap with a deploy key that can write to that one repository
+# (secret HOMEBREW_TAP_DEPLOY_KEY). Without the key the cask is only written to dist/, so a
+# local snapshot build and a fork's release still succeed.
+homebrew_casks:
+  - name: metalhost
+    ids:
+      - metalhost
+    binaries:
+      - metalhost
+    homepage: https://metalhost.net
+    description: Command-line client for Metalhost
+    skip_upload: '{{ if envOrDefault "HOMEBREW_TAP_DEPLOY_KEY" "" }}auto{{ else }}true{{ end }}'
+    commit_msg_template: "metalhost {{ .Tag }}"
+    commit_author:
+      name: metalhost-release
+      email: noreply@metalhost.net
+    # The archives are not signed or notarized by Apple. Homebrew marks what a cask downloads
+    # as quarantined, and macOS then refuses to run an unsigned binary. Clearing the mark on
+    # install is what makes the command run; signing and notarizing the release would make
+    # this step unnecessary.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/metalhost"]
+          end
+    repository:
+      owner: AES-Services
+      name: homebrew-metalhost
+      branch: main
+      git:
+        url: "ssh://git@github.com/AES-Services/homebrew-metalhost.git"
+        private_key: '{{ envOrDefault "HOMEBREW_TAP_DEPLOY_KEY" "" }}'
+
 release:
   github:
     owner: AES-Services
