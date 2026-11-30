@@ -6,6 +6,15 @@ This branch also includes scoped automation, monitoring, and keyless GitHub Acti
 
 ## Install
 
+Homebrew on macOS:
+
+```sh
+brew install AES-Services/metalhost/metalhost
+metalhost version
+```
+
+Write the name in full, as above: Homebrew installs from a tap outside its own only when the cask is named in full. Update with `brew upgrade metalhost`. The cask comes from [AES-Services/homebrew-metalhost](https://github.com/AES-Services/homebrew-metalhost) and is rewritten by each stable release. Because releases are not signed or notarized by Apple, the cask clears macOS's quarantine mark from the binary when it installs it.
+
 macOS and Linux installer:
 
 ```sh
