@@ -76,9 +76,9 @@ changelog:
 # `brew install AES-Services/metalhost/metalhost` installs the archive built above and
 # `brew upgrade` follows new releases. A release candidate does not touch the tap.
 #
-# The release job pushes to the tap with a deploy key that can write to that one repository
-# (secret HOMEBREW_TAP_DEPLOY_KEY). Without the key the cask is only written to dist/, so a
-# local snapshot build and a fork's release still succeed.
+# The release job pushes to the tap with a short-lived token from a GitHub App installed on
+# that one repository (HOMEBREW_TAP_TOKEN). Without the token the cask is only written to
+# dist/, so a local snapshot build and a fork's release still succeed.
 homebrew_casks:
   - name: metalhost
     ids:
@@ -87,7 +87,7 @@ homebrew_casks:
       - metalhost
     homepage: https://metalhost.net
     description: Command-line client for Metalhost
-    skip_upload: '{{ if envOrDefault "HOMEBREW_TAP_DEPLOY_KEY" "" }}auto{{ else }}true{{ end }}'
+    skip_upload: '{{ if envOrDefault "HOMEBREW_TAP_TOKEN" "" }}auto{{ else }}true{{ end }}'
     commit_msg_template: "metalhost {{ .Tag }}"
     commit_author:
       name: metalhost-release
@@ -106,9 +106,7 @@ homebrew_casks:
       owner: AES-Services
       name: homebrew-metalhost
       branch: main
-      git:
-        url: "ssh://git@github.com/AES-Services/homebrew-metalhost.git"
-        private_key: '{{ envOrDefault "HOMEBREW_TAP_DEPLOY_KEY" "" }}'
+      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
 
 release:
   github:
