@@ -24,10 +24,27 @@ jobs:
       - name: Run tests
         run: go test ./...
 
+      # A token that can write to the Homebrew tap and nothing else, from the release app
+      # installed on that repository. It lasts for this job. The step is skipped while the
+      # app is not set up, and the cask is then not pushed.
+      - name: Token for the Homebrew tap
+        id: tap-token
+        if: vars.HOMEBREW_TAP_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.HOMEBREW_TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}
+          owner: AES-Services
+          repositories: homebrew-metalhost
+          permission-contents: write
+
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
-          version: latest
+          # The configuration is written for GoReleaser 2 and uses cask install steps from 2.19.
+          version: "~> v2.19"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Empty when the step above was skipped, and the cask is then not pushed.
+          HOMEBREW_TAP_TOKEN: ${{ steps.tap-token.outputs.token }}
