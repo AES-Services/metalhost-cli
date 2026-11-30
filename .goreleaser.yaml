@@ -106,7 +106,10 @@ homebrew_casks:
       owner: AES-Services
       name: homebrew-metalhost
       branch: main
-      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+      # GoReleaser accepts exactly one environment variable here and nothing else. It reads
+      # the token only after skip_upload has let the upload through, so an unset variable
+      # is not an error.
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
 
 release:
   github:
