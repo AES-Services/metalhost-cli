@@ -140,7 +140,8 @@ func openSignupPage(w io.Writer, endpoint string) error {
 	return nil
 }
 
-// newVerifyEmailCommand consumes the token of a verification email and saves the resulting API key to the active profile (or the default if none is selected).
+// newVerifyEmailCommand consumes the token of a verification email and saves the resulting API key
+// to the active profile (or the default if none is selected).
 func newVerifyEmailCommand(opts *rootOptions) *cobra.Command {
 	var token string
 	cmd := &cobra.Command{

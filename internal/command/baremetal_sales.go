@@ -628,9 +628,8 @@ func bmOrderCommand(opts *rootOptions) *cobra.Command {
 
 The order takes the advance payment shown and commits your organization to the minimum
 commitment shown. The preview says whether the payment comes back if you cancel. The order
-is previewed first and asks before it is placed. Nothing is ordered
-unless --accept-terms names the current version of the service terms, when there are terms
-to accept.
+is previewed first and asks before it is placed. When there are service terms to accept,
+nothing is ordered unless --accept-terms names their current version.
 
 The server is set up with the operating system, login user and SSH keys shown. An order needs
 an SSH key or a setup script, because nobody could sign in to the server without one.
