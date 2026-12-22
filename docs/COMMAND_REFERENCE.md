@@ -6,7 +6,7 @@ This is a compact map of the Cobra command tree. Run `metalhost COMMAND --help` 
 
 - `init`: interactive endpoint, authentication, project, and datacenter setup (`--force`, `--non-interactive`).
 - `profile`: `list`, `create`, `use`, `set`, and `delete`.
-- `auth`: `signup`, `verify`, `login`, `whoami`, `link`, and `mfa-submit`.
+- `auth`: `signup` (opens the web app's sign-up page), `verify`, `login`, `whoami`, `link`, and `mfa-submit`.
 - `iam`: API `keys`, organization `members`, `sessions`, `mfa`, `invites`, `user`, `password`, `notifications`, and `import-github-ssh-keys`.
 
 ## Unified verbs

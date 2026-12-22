@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -80,73 +81,46 @@ func newMFASubmitCommand(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-// newSignupCommand prompts for email + password (or accepts via flags), calls SignUp, and
-// instructs the user to check their email + run `mh auth verify --token`. The endpoint must
-// be supplied (env METALHOST_ENDPOINT or --endpoint) since signup runs before any profile is
-// configured.
+// newSignupCommand opens the web app's sign-up page. Accounts are created only there: signing up
+// takes accepting the terms and a check that a person is doing it, which a terminal cannot do.
 func newSignupCommand(opts *rootOptions) *cobra.Command {
-	var email, displayName string
 	cmd := &cobra.Command{
 		Use:   "signup",
-		Short: "Create a new Metalhost account (email + password). Triggers a verification email.",
+		Short: "Open the web page where you create a Metalhost account",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			endpoint := strings.TrimSpace(opts.endpoint)
-			if endpoint == "" {
-				endpoint = strings.TrimSpace(os.Getenv("METALHOST_ENDPOINT"))
-			}
-			if endpoint == "" {
-				return errors.New("--endpoint or METALHOST_ENDPOINT is required for signup")
-			}
-			pr := newPromptReader(cmd)
-			email = strings.TrimSpace(strings.ToLower(pr.promptIfEmpty(email, "Email: ")))
-			if email == "" {
-				return errors.New("email is required")
-			}
-			displayName = strings.TrimSpace(pr.promptIfEmpty(displayName, "Organization display name: "))
-			if displayName == "" {
-				return errors.New("display-name is required")
-			}
-			password, err := pr.readPassword("Password (≥8 chars): ")
+			cc, err := loadCommandContext(opts)
 			if err != nil {
 				return err
 			}
-			if len(password) < 8 {
-				return errors.New("password must be at least 8 characters")
-			}
-			confirm, err := pr.readPassword("Confirm password: ")
-			if err != nil {
+			if err := openSignupPage(cmd.OutOrStdout(), cc.profile.Endpoint); err != nil {
 				return err
 			}
-			if confirm != password {
-				return errors.New("passwords do not match")
-			}
-
-			client := iamClientForEndpoint(endpoint, opts.userAgentString())
-			resp, err := client.SignUp(cmd.Context(), connect.NewRequest(&iamv1.SignUpRequest{
-				DisplayName: displayName, Email: email, Password: password,
-			}))
-			if err != nil {
-				return err
-			}
-			if !resp.Msg.GetVerificationPending() {
-				// Server is in legacy direct-create mode (closed beta). Save the returned key.
-				return saveLoginResult(cmd, opts, endpoint, resp.Msg.GetPrincipal(),
-					resp.Msg.GetSecret(), resp.Msg.GetOrganizationName(), resp.Msg.GetProjectName())
-			}
-			fmt.Fprintf(cmd.OutOrStdout(),
-				"A verification email has been sent to %s.\n"+
-					"Click the link in the email, or run:\n  metalhost auth verify --token <TOKEN>\n",
-				email)
+			fmt.Fprintln(cmd.OutOrStdout(), "Once you have an account, run `metalhost init` to log in here.")
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&email, "email", "", "email address")
-	cmd.Flags().StringVar(&displayName, "display-name", "", "human-readable organization name")
+	// Typed on the page now. An old command line that has them still opens it.
+	for _, name := range []string{"email", "display-name"} {
+		cmd.Flags().String(name, "", "")
+		_ = cmd.Flags().MarkDeprecated(name, "you enter it on the sign-up page")
+	}
 	return cmd
 }
 
-// newVerifyEmailCommand consumes a verification token from `mh auth signup` and saves the
-// resulting API key to the active profile (or the default if none is selected).
+// openSignupPage prints the sign-up page's address and tries to open it. The address is always
+// printed: over SSH there is no browser to open.
+func openSignupPage(w io.Writer, endpoint string) error {
+	app, err := webApp(endpoint)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "Create your account in a browser:\n  %s/signup\n", app)
+	_ = openBrowser(app + "/signup")
+	return nil
+}
+
+// newVerifyEmailCommand consumes the token of a verification email and saves the resulting API key to the active profile (or the default if none is selected).
 func newVerifyEmailCommand(opts *rootOptions) *cobra.Command {
 	var token string
 	cmd := &cobra.Command{
@@ -539,8 +513,9 @@ func (p *promptReader) promptIfEmpty(existing, prompt string) string {
 }
 
 // openBrowser launches the default browser on the user's OS for the given URL. Best-effort —
-// callers should print the URL anyway so a headless / SSH session can copy-paste it.
-func openBrowser(target string) error {
+// callers should print the URL anyway so a headless / SSH session can copy-paste it. A variable
+// so tests open nothing.
+var openBrowser = func(target string) error {
 	if _, err := url.Parse(target); err != nil {
 		return err
 	}

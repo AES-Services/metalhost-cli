@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -38,7 +37,7 @@ type authResult struct {
 //
 //  1. Existing API key (legacy / scripted setups)
 //  2. Email + password login (existing account, no key)
-//  3. Sign up for a new account (creates org + default project)
+//  3. Sign up for a new account in the web app, then log in with it
 //  4. OIDC browser login (delegated to `metalhost auth login --oidc <provider>`)
 //
 // After auth, the wizard fetches the caller's projects + datacenters, lets the user pick
@@ -53,7 +52,7 @@ func newInitCommand(opts *rootOptions) *cobra.Command {
 Handles four authentication paths:
   - Existing API key (paste it)
   - Email + password login
-  - Sign up for a new account (creates an organization + default project)
+  - Sign up for a new account in the web app, then log in with it
   - OIDC browser login (delegated to 'metalhost auth login --oidc')
 
 Saves the credentials, a default project, and a default region as a profile,
@@ -128,7 +127,7 @@ func runInit(cmd *cobra.Command, opts *rootOptions, nonInteractive, force bool) 
 	fmt.Fprintln(stderr, "How would you like to authenticate?")
 	fmt.Fprintln(stderr, "  [1] I have an API key (paste it)")
 	fmt.Fprintln(stderr, "  [2] Log in with email + password (existing account)")
-	fmt.Fprintln(stderr, "  [3] Sign up for a new account")
+	fmt.Fprintln(stderr, "  [3] Sign up for a new account (opens the web app)")
 	fmt.Fprintln(stderr, "  [4] OIDC / browser SSO (Google, GitHub)")
 	fmt.Fprintln(stderr)
 
@@ -304,83 +303,17 @@ func authViaLogin(ctx context.Context, p *promptReader, _ io.Writer, endpoint, u
 	return r, nil
 }
 
+// authViaSignup sends the user to the web app for the account itself, then logs in with it.
 func authViaSignup(ctx context.Context, p *promptReader, stderr io.Writer, endpoint, userAgent string) (*authResult, error) {
-	w := stderr
-	email := strings.TrimSpace(p.readLine("Email: "))
-	if email == "" {
-		return nil, errors.New("email is required")
+	fmt.Fprintln(stderr)
+	if err := openSignupPage(stderr, endpoint); err != nil {
+		return nil, err
 	}
-	displayName := strings.TrimSpace(p.readLine("Organization name (any human-readable label): "))
-	password, err := p.readPassword("Choose a password (input hidden): ")
-	if err != nil {
-		return nil, fmt.Errorf("read password: %w", err)
-	}
-	password = strings.TrimSpace(password)
-	if len(password) < 12 {
-		return nil, errors.New("password must be at least 12 characters")
-	}
-	confirm, err := p.readPassword("Confirm password (input hidden): ")
-	if err != nil {
-		return nil, fmt.Errorf("read confirm password: %w", err)
-	}
-	if confirm != password {
-		return nil, errors.New("passwords don't match")
-	}
-
-	client := iamClientForEndpoint(endpoint, userAgent)
-	resp, err := client.SignUp(ctx, connect.NewRequest(&iamv1.SignUpRequest{
-		Email:       email,
-		DisplayName: displayName,
-		Password:    password,
-	}))
-	if err != nil {
-		return nil, fmt.Errorf("signup: %w", err)
-	}
-
-	if !resp.Msg.GetVerificationPending() {
-		// Legacy direct-create path — server returned the key immediately.
-		fmt.Fprintln(w, "  → account created, API key issued")
-		return &authResult{
-			apiKey:       resp.Msg.GetSecret(),
-			principal:    resp.Msg.GetPrincipal(),
-			organization: resp.Msg.GetOrganizationName(),
-			project:      resp.Msg.GetProjectName(),
-		}, nil
-	}
-
-	// Verification flow.
-	fmt.Fprintln(w)
-	fmt.Fprintf(w, "  → verification email sent to %s\n", email)
-	fmt.Fprintln(w, "    Click the link in the email OR paste the verification token below.")
-	fmt.Fprintln(w, "    Token format: a long base64-ish string from the email body.")
-	fmt.Fprintln(w)
-
-	// Poll for a token interactively.
-	var verifyResp *connect.Response[iamv1.VerifyEmailResponse]
-	for attempts := 0; attempts < 5; attempts++ {
-		token := strings.TrimSpace(p.readLine("Verification token: "))
-		if token == "" {
-			fmt.Fprintln(w, "  → token is required (or Ctrl-C to abort)")
-			continue
-		}
-		verifyResp, err = client.VerifyEmail(ctx, connect.NewRequest(&iamv1.VerifyEmailRequest{Token: token}))
-		if err == nil {
-			break
-		}
-		fmt.Fprintf(w, "  → verify failed: %v\n", err)
-		fmt.Fprintln(w, "    (paste the token from the email again; expires in 24h)")
-		time.Sleep(500 * time.Millisecond)
-	}
-	if verifyResp == nil {
-		return nil, errors.New("email verification did not succeed after 5 attempts; re-run init with the token from the email")
-	}
-
-	return &authResult{
-		apiKey:       verifyResp.Msg.GetSecret(),
-		principal:    verifyResp.Msg.GetPrincipal(),
-		organization: verifyResp.Msg.GetOrganizationName(),
-		project:      verifyResp.Msg.GetProjectName(),
-	}, nil
+	fmt.Fprintln(stderr, "If you sign up with Google or GitHub, stop here with Ctrl-C and log in with:")
+	fmt.Fprintf(stderr, "  metalhost auth login --endpoint %s --oidc google     # or --oidc github\n", endpoint)
+	fmt.Fprintln(stderr)
+	p.readLine("When you have confirmed your email address, press Enter to log in: ")
+	return authViaLogin(ctx, p, stderr, endpoint, userAgent)
 }
 
 // ─────────────────────── Pickers ───────────────────────

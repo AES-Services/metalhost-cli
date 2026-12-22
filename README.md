@@ -55,12 +55,12 @@ metalhost init
 metalhost auth whoami
 ```
 
-`init` creates or updates a profile, authenticates with an existing API key, email/password, or signup flow, and selects project and datacenter defaults. OIDC is presented by the wizard but currently redirects you to run `metalhost auth login --oidc google|github`. `--force` allows profile replacement; `--non-interactive` fails instead of prompting and is not a complete unattended initializer.
+`init` creates or updates a profile, authenticates with an existing API key or email/password, and selects project and datacenter defaults. If you have no account yet, it opens the web app's sign-up page first. OIDC is presented by the wizard but currently redirects you to run `metalhost auth login --oidc google|github`. `--force` allows profile replacement; `--non-interactive` fails instead of prompting and is not a complete unattended initializer.
 
 Direct authentication flows include:
 
 ```sh
-metalhost auth signup --endpoint https://api.metalhost.net
+metalhost auth signup    # opens the sign-up page in your browser
 metalhost auth verify --endpoint https://api.metalhost.net --token TOKEN
 metalhost auth login --endpoint https://api.metalhost.net --email you@example.com
 metalhost auth login --endpoint https://api.metalhost.net --oidc google
