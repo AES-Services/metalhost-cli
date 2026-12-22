@@ -44,7 +44,8 @@ Not every verb is available for every kind. For example, `network` is list-only 
 - `firewall`: firewall rules, including deny rules, priorities and port forwarding (`--forward-public-ip`, `--port PUBLIC:VM/tcp`).
 - `baremetal`: servers you order from the catalog.
   - Buying: `catalog list|get|parts`, `preview`, `order`, `orders list|get|cancel|pay`, `quotes list|get`, `saved-prices list|get|delete`. Quotes are accepted in the web app.
-  - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. For servers without a contract: `autorenew-off`, `renew`, `release`.
+  - `order --os-image` takes `ubuntu-26-04` (the default), `ubuntu-24-04`, `ubuntu-22-04` or `debian-12`. An order needs `--ssh-key-name` or `--user-data-file`.
+  - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. `end` and `keep` show what follows and ask first. For servers without a contract: `autorenew-off`, `renew`, `release`.
   - Operating: `list`, `get`, `power`, `reinstall`, `console`, and `inventory` (the published fleet).
   - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog.
   - `offers`, `quote` and `order --host` leased one named host. They are no longer available and exit with status 2.

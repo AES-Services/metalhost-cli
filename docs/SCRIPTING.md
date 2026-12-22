@@ -87,7 +87,7 @@ echo "$preview" | jq '{blockers, termsVersion, termsUrl, price}'
 
 key="$(uuidgen)"
 metalhost baremetal order web-1 --project "$project" --sku "$sku" --term "$term" \
-  --os-image ubuntu-2404 --ssh-key-name SSH_KEY \
+  --os-image ubuntu-24-04 --ssh-key-name SSH_KEY \
   --accept-terms TERMS_VERSION \
   --expect-monthly-minor MONTHLY_CENTS --expect-prepayment-minor PREPAYMENT_CENTS \
   --idempotency-key "$key" --yes -o json
@@ -95,8 +95,11 @@ metalhost baremetal order web-1 --project "$project" --sku "$sku" --term "$term"
 
 Write the terms version and both prices into the script after you have read them; do not copy them from the preview it has just made. Amounts are cents before tax. Without `--yes` and both prices the order is refused when there is no terminal to ask at.
 
-- Exit 2: refused, and nothing was ordered. Everything that stops the order is on stderr.
-- Exit 6: the server's answer did not arrive, and the order may exist. Run the same command with the same key. It shows the order if there is one and places it if there is not.
+- Exit 0: the order is on stdout. With a key you used before, it can be the order an earlier run placed; it is shown only when it is the order the command asks for.
+- Exit 6: the order may exist, because the server's answer did not arrive or the order could not be printed. Run the same command with the same key. It shows the order if there is one and places it if there is not. Do the same when the command was interrupted (130) or killed.
+- Any other code: this run ordered nothing, and the reason is on stderr. 2 is a refusal to correct first, such as a changed price, a missing SSH key or a server name that another order has. 3 is missing permission, 4 is not logged in, 5 is something that was not found, 9 is a name or ID that is already taken, and 1 is everything else, such as a sold-out server, a quota limit or a key that was used for another order (`CONFLICT`).
+
+With a key you used before, codes 1 and 2 can be about the order of an earlier run: `CONFLICT`, or an order that was cancelled, declined or has expired. Look at `metalhost baremetal orders list`, and leave out `--idempotency-key` to order anew.
 
 Keep the key until the command succeeds. The CLI never sends an order twice by itself.
 

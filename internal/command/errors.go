@@ -123,7 +123,7 @@ func hintForReason(reason string) string {
 	case "TERMS_NOT_ACCEPTED":
 		return "Read the service terms that `metalhost baremetal preview` shows, then order again with --accept-terms VERSION."
 	case "AUTO_TOP_UP_REQUIRED":
-		return "Set up automatic top-up with `metalhost wallet auto-recharge configure WALLET`."
+		return "Turn on automatic top-up with `metalhost wallet auto-recharge configure WALLET --enabled --threshold-minor CENTS --amount-minor CENTS --payment-method payment-methods/ID`."
 	case "QUOTE_EXPIRED":
 		return "See what was ordered with `metalhost baremetal orders list`, and the current price with `metalhost baremetal preview`."
 	case "COMMITMENT_ACTIVE":

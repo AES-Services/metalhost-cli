@@ -3,6 +3,7 @@ package command
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -87,27 +88,78 @@ func bmContractCommand(opts *rootOptions) *cobra.Command {
 	}
 	addPageFlags(schedule, &schedulePages)
 
+	var keepYes bool
 	keep := &cobra.Command{
 		Use:   "keep SERVER",
 		Short: "Take back an end that has not happened yet: the server and its charges continue",
-		Args:  cobra.ExactArgs(1),
+		Long: `Take back an end that has not happened yet. The server and its charges then continue.
+
+The price and how the contract goes on are shown first. A contract that renews for 12 months does
+so again. When the last day to give notice has passed, the new term can no longer be avoided
+without owing what remains of it.`,
+		Args: cobra.ExactArgs(1),
 		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, args []string, cc *commandContext, client contractClient) error {
 			contract, err := contractOf(cmd, client, args[0])
 			if err != nil {
+				return err
+			}
+			server := lastSegment(contract.GetLeaseName())
+			if contract.GetState() != baremetalv1.CommitmentState_COMMITMENT_STATE_ENDING {
+				return refuse("nothing was changed: the contract of %s has no coming end to take back", server)
+			}
+			today := time.Now().UTC().Format(time.DateOnly)
+			if err := output.WritePairs(cmd.ErrOrStderr(), keepSummary(server, today, contract)); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.ErrOrStderr())
+			question := fmt.Sprintf("Keep %s at %s a month before tax", server, output.Money(contract.GetMonthlyPriceMinor(), contract.GetCurrency()))
+			if noticePassed(contract, today) {
+				question += fmt.Sprintf(", for 12 more months from %s", contract.GetTermEndDate())
+			}
+			if err := confirm(cmd, keepYes, question+"?"); err != nil {
 				return err
 			}
 			resp, err := invoke(cmd, client.CancelEndBareMetalService, &baremetalv1.CancelEndBareMetalServiceRequest{
 				CommitmentName: contract.GetName(), ExpectedVersion: contract.GetVersion(),
 			})
 			if err != nil {
-				return unknownOr(err, "the end was taken back", "metalhost baremetal contract get "+args[0])
+				return unknownOr(err, "the end was taken back", "metalhost baremetal contract get "+contract.GetName())
 			}
 			return cc.write(unwrapSingleResource(resp))
 		}),
 	}
+	keep.Flags().BoolVar(&keepYes, "yes", false, "skip the interactive confirmation prompt")
 
 	cmd.AddCommand(list, get, schedule, bmContractEndCommand(opts), keep)
 	return cmd
+}
+
+// noticePassed reports a contract that renews for 12 months and whose last day to give notice is over:
+// without an end already set, the next term can no longer be avoided. Dates are UTC, YYYY-MM-DD.
+func noticePassed(c *baremetalv1.BareMetalCommitment, today string) bool {
+	return c.GetNoticeDeadlineDate() != "" && today > c.GetNoticeDeadlineDate()
+}
+
+// keepSummary is what a customer who takes back the end of a contract goes on with.
+func keepSummary(server, today string, c *baremetalv1.BareMetalCommitment) [][2]string {
+	var then string
+	switch {
+	case c.GetMonthToMonth():
+		then = "it continues month to month"
+	case noticePassed(c, today):
+		then = fmt.Sprintf("it renews for 12 months on %s. The last day to give notice for that was %s, so ending the new term early leaves what remains of it owed",
+			c.GetTermEndDate(), c.GetNoticeDeadlineDate())
+	case c.GetNoticeDeadlineDate() != "":
+		then = fmt.Sprintf("it renews for 12 months on %s, unless you end it again by %s", c.GetTermEndDate(), c.GetNoticeDeadlineDate())
+	default:
+		then = fmt.Sprintf("its term runs to %s and then continues month to month", c.GetTermEndDate())
+	}
+	return [][2]string{
+		{"Server", server},
+		{"Monthly price", output.Money(c.GetMonthlyPriceMinor(), c.GetCurrency()) + " before tax"},
+		{"Now ends on", c.GetEndEffectiveDate()},
+		{"If you keep it", then},
+	}
 }
 
 func bmContractEndCommand(opts *rootOptions) *cobra.Command {
@@ -175,7 +227,8 @@ exactly that amount.`,
 				AcknowledgedAmountMinor: p.GetAmountOwedMinor(), IdempotencyKey: newRequestID(),
 			})
 			if err != nil {
-				return unknownOr(err, "the service was ended", "metalhost baremetal contract get "+server)
+				// By its own name: a contract that has ended is no longer found by its server.
+				return unknownOr(err, "the service was ended", "metalhost baremetal contract get "+contract.GetName())
 			}
 			return cc.write(resp)
 		}),

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -31,6 +33,10 @@ const (
 	// addressPrefixLen is the public IPv4 block a server gets unless another is asked for: one
 	// address.
 	addressPrefixLen = 32
+	// What a server is set up with when nothing else is asked for. Sent with the order, so that what
+	// is shown is what is installed.
+	defaultOSImage   = "ubuntu-26-04"
+	defaultLoginUser = "ubuntu"
 )
 
 // withClient adapts a command body to cobra: it loads the profile and a service client first.
@@ -361,6 +367,7 @@ func parseParts(raw []string) ([]*baremetalv1.BareMetalBuildSelection, error) {
 	for _, part := range raw {
 		group, choice, ok := strings.Cut(strings.TrimSpace(part), "=")
 		choice, count, counted := strings.Cut(choice, ":")
+		group, choice, count = strings.TrimSpace(group), strings.TrimSpace(choice), strings.TrimSpace(count)
 		quantity := 1
 		if counted {
 			n, err := strconv.ParseInt(count, 10, 32)
@@ -405,14 +412,14 @@ func bmPreviewCommand(opts *rootOptions) *cobra.Command {
 				return cc.write(resp.Msg)
 			}
 			w := cmd.OutOrStdout()
-			if err := writeOrderSummary(w, resp.Msg); err != nil {
+			if err := writeOrderSummary(w, resp.Msg, nil); err != nil {
 				return err
 			}
 			if problems := blockerTexts(resp.Msg.GetBlockers()); len(problems) > 0 {
 				fmt.Fprintf(w, "\nThis cannot be ordered yet:\n%s\n", bullets(problems))
 				return nil
 			}
-			fmt.Fprintf(w, "\nTo order it: metalhost baremetal order NAME, with the same flags%s.\nFrom a script, add --yes%s.\n",
+			fmt.Fprintf(w, "\nTo order it: metalhost baremetal order NAME, with the same flags plus --ssh-key-name KEY%s.\nFrom a script, add --yes%s.\n",
 				acceptTermsText(resp.Msg), expectText(resp.Msg.GetPrice()))
 			return nil
 		}),
@@ -425,7 +432,7 @@ func acceptTermsText(p *baremetalv1.PreviewBareMetalOrderResponse) string {
 	if p.GetTermsVersion() == "" {
 		return ""
 	}
-	return " and --accept-terms " + p.GetTermsVersion()
+	return " --accept-terms " + p.GetTermsVersion()
 }
 
 func expectText(price *baremetalv1.BareMetalPriceBreakdown) string {
@@ -450,7 +457,9 @@ func blockerTexts(blockers []*baremetalv1.BareMetalOrderBlocker) []string {
 	return out
 }
 
-func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse) error {
+// writeOrderSummary prints what an order is for, costs and commits to. setup is how the server is set
+// up, when that was asked for too.
+func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse, setup [][2]string) error {
 	price := p.GetPrice()
 	money := func(minor int64) string { return output.Money(minor, price.GetCurrency()) }
 	pairs := [][2]string{
@@ -459,6 +468,7 @@ func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse
 	if summary := p.GetBuild().GetSummary(); summary != "" {
 		pairs = append(pairs, [2]string{"Parts", summary})
 	}
+	pairs = append(pairs, setup...)
 	pairs = append(pairs,
 		[2]string{"Contract", termText(p.GetTermMonths()) + renewalText(p)},
 		[2]string{"Public IPv4 addresses", strconv.Itoa(int(price.GetIpv4Count()))},
@@ -590,11 +600,23 @@ type orderFlags struct {
 	expectMonthly, expectPrepayment       int64
 }
 
-// removedOrderFlags were for leasing one named host, which the API no longer offers. They still
-// parse, so an old command line gets the explanation instead of "unknown flag".
-var removedOrderFlags = []string{"host", "billing-mode", "autorenew", "custom-image-url", "user-data", "label", "annotation"}
+const (
+	orderedFromCatalog = "bare-metal servers are ordered from the catalog: metalhost baremetal catalog list"
+	notForOrders       = "is not available for servers ordered from the catalog"
+)
 
-const orderedFromCatalog = "bare-metal servers are ordered from the catalog: metalhost baremetal catalog list"
+// removedOrderFlags were for leasing one named host, which the API no longer offers. They still
+// parse, so an old command line gets the explanation instead of "unknown flag". The first one given
+// is answered, so those that mean the old kind of order come first.
+var removedOrderFlags = []struct{ name, answer string }{
+	{"host", "is no longer supported; " + orderedFromCatalog},
+	{"billing-mode", "is no longer supported; " + orderedFromCatalog},
+	{"autorenew", "is no longer supported; " + orderedFromCatalog},
+	{"user-data", "is no longer supported; put the setup script in a file and pass --user-data-file"},
+	{"custom-image-url", notForOrders},
+	{"label", notForOrders},
+	{"annotation", notForOrders},
+}
 
 func bmOrderCommand(opts *rootOptions) *cobra.Command {
 	var f orderFlags
@@ -610,6 +632,9 @@ is previewed first and asks before it is placed. Nothing is ordered
 unless --accept-terms names the current version of the service terms, when there are terms
 to accept.
 
+The server is set up with the operating system, login user and SSH keys shown. An order needs
+an SSH key or a setup script, because nobody could sign in to the server without one.
+
 With --yes, or when no one can answer the question, state the price as well with
 --expect-monthly-minor and --expect-prepayment-minor. The order is refused when the price
 is not exactly that.
@@ -619,12 +644,12 @@ If you do not see the order after placing it, run the same command again with th
 not; it never orders twice.`,
 		Args: cobra.ExactArgs(1),
 		Example: examples(`
-  metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-2404 \
+  metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-24-04 \
       --ssh-key-name organizations/acme/projects/main/ssh-keys/laptop --accept-terms VERSION`),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			for _, name := range removedOrderFlags {
-				if cmd.Flags().Changed(name) {
-					return refuse("--%s is no longer supported; %s", name, orderedFromCatalog)
+			for _, flag := range removedOrderFlags {
+				if cmd.Flags().Changed(flag.name) {
+					return refuse("--%s %s", flag.name, flag.answer)
 				}
 			}
 			return withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
@@ -634,11 +659,11 @@ not; it never orders twice.`,
 	}
 	f.addFlags(cmd)
 	fl := cmd.Flags()
-	fl.StringVar(&f.osImage, "os-image", "", "catalog image id to install, e.g. ubuntu-2404")
+	fl.StringVar(&f.osImage, "os-image", defaultOSImage, "operating system to install: ubuntu-26-04, ubuntu-24-04, ubuntu-22-04 or debian-12")
 	fl.StringVar(&f.hostname, "hostname", "", "cloud-init hostname")
-	fl.StringVar(&f.user, "user", "", "cloud-init login username")
-	fl.StringSliceVar(&f.sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s) (repeatable)")
-	fl.StringVar(&f.userDataFile, "user-data-file", "", "file with cloud-init user-data for the first boot")
+	fl.StringVar(&f.user, "user", defaultLoginUser, "login user to create")
+	fl.StringSliceVar(&f.sshKeyNames, "ssh-key-name", nil, "SSH key that may log in, by its resource name from metalhost get ssh-key (repeatable; required without --user-data-file)")
+	fl.StringVar(&f.userDataFile, "user-data-file", "", "file with a setup script (cloud-init user data) for the first boot")
 	fl.StringVar(&f.poNumber, "po-number", "", "purchase order number to print on invoices")
 	fl.StringVar(&f.note, "note", "", "note for us about this order")
 	fl.StringVar(&f.acceptTerms, "accept-terms", "", "version of the service terms you accept, from baremetal preview")
@@ -646,13 +671,13 @@ not; it never orders twice.`,
 	fl.Int64Var(&f.expectPrepayment, "expect-prepayment-minor", 0, "refuse the order unless the advance payment before tax is exactly this many cents")
 	fl.StringVar(&f.idempotencyKey, "idempotency-key", "", "key of an earlier attempt, to finish that one instead of ordering again")
 	fl.BoolVar(&f.yes, "yes", false, "skip the interactive confirmation prompt (needs both --expect flags)")
-	for _, name := range removedOrderFlags {
-		if name == "autorenew" {
-			fl.Bool(name, false, "")
+	for _, flag := range removedOrderFlags {
+		if flag.name == "autorenew" {
+			fl.Bool(flag.name, false, "")
 		} else {
-			fl.StringArray(name, nil, "")
+			fl.StringArray(flag.name, nil, "")
 		}
-		_ = fl.MarkHidden(name)
+		_ = fl.MarkHidden(flag.name)
 	}
 	return cmd
 }
@@ -666,16 +691,9 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 	if err != nil {
 		return err
 	}
-	server := &baremetalv1.BareMetalServerConfig{
-		Name: qualifyName(name, serverPrefix), OsImage: f.osImage,
-		Hostname: f.hostname, LinuxUsername: f.user, SshKeyNames: f.sshKeyNames,
-	}
-	if f.userDataFile != "" {
-		script, err := os.ReadFile(f.userDataFile)
-		if err != nil {
-			return err
-		}
-		server.UserData = string(script)
+	server, err := f.serverConfig(name)
+	if err != nil {
+		return err
 	}
 	stderr := cmd.ErrOrStderr()
 
@@ -687,9 +705,13 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 			return err
 		}
 		if order != nil {
-			if f.savedPrice == "" && (line.GetSkuName() != previewReq.GetSkuName() || line.GetTermMonths() != previewReq.GetTermMonths() || line.GetPublicIpv4PrefixLen() != previewReq.GetPublicIpv4PrefixLen()) {
-				return refuse("%s is already ordered as another server: %s for %s with a /%d, in %s. Nothing new was ordered; choose another name for this one",
-					lastSegment(server.GetName()), lastSegment(line.GetSkuName()), termText(line.GetTermMonths()), line.GetPublicIpv4PrefixLen(), order.GetName())
+			differences, err := f.orderDifferences(cmd, client, order, line, previewReq, server)
+			if err != nil {
+				return err
+			}
+			if len(differences) > 0 {
+				return refuse("nothing was ordered: %s is already the name of a server in %s, and that order is not the one asked for:\n%s\nTo order this server as well, choose another name.",
+					lastSegment(server.GetName()), order.GetName(), bullets(differences))
 			}
 			fmt.Fprintf(stderr, "%s is already ordered, so nothing new was ordered. This is its order.\n", lastSegment(server.GetName()))
 			return cc.write(order)
@@ -702,7 +724,7 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 		return err
 	}
 	preview, price := resp.Msg, resp.Msg.GetPrice()
-	if err := writeOrderSummary(stderr, preview); err != nil {
+	if err := writeOrderSummary(stderr, preview, f.setupPairs(server)); err != nil {
 		return err
 	}
 	fmt.Fprintln(stderr)
@@ -735,7 +757,8 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 	}
 	order := placed.Msg.GetOrder()
 	if err := cc.write(order); err != nil {
-		return err
+		return &exitError{code: exitUnavailable, cause: err, message: fmt.Sprintf(
+			"the order was placed as %s, but it could not be printed (%v).\nTo see it, run the same command again with --idempotency-key %s; it will not order twice.", order.GetName(), err, key)}
 	}
 	switch order.GetState() {
 	case baremetalv1.OrderState_ORDER_STATE_DECLINED, baremetalv1.OrderState_ORDER_STATE_CANCELLED, baremetalv1.OrderState_ORDER_STATE_EXPIRED:
@@ -743,6 +766,113 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 			strings.ToLower(output.EnumName(order.GetState())))
 	}
 	return nil
+}
+
+// serverConfig is how the ordered server is set up. A server that nobody could sign in to is refused:
+// it would be paid for from its handover on, and only a reinstall could open it.
+func (f *orderFlags) serverConfig(name string) (*baremetalv1.BareMetalServerConfig, error) {
+	server := &baremetalv1.BareMetalServerConfig{
+		Name:    qualifyName(name, serverPrefix),
+		OsImage: strings.TrimSpace(defaultString(f.osImage, defaultOSImage)), Hostname: strings.TrimSpace(f.hostname),
+		LinuxUsername: strings.TrimSpace(defaultString(f.user, defaultLoginUser)),
+	}
+	for _, key := range f.sshKeyNames {
+		if key = strings.TrimSpace(key); key != "" {
+			server.SshKeyNames = append(server.SshKeyNames, key)
+		}
+	}
+	if f.userDataFile != "" {
+		script, err := os.ReadFile(f.userDataFile)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(string(script)) == "" {
+			return nil, refuse("nothing was ordered: the setup script %s is empty", f.userDataFile)
+		}
+		server.UserData = string(script)
+	}
+	if len(server.SshKeyNames) == 0 && server.UserData == "" && !noOS(server) {
+		return nil, refuse("nothing was ordered: choose at least one SSH key with --ssh-key-name (`metalhost get ssh-key` lists them). Without a key or a setup script (--user-data-file) nobody could sign in to the server")
+	}
+	return server, nil
+}
+
+// noOS reports a server ordered without an operating system: there is nobody to give access to yet.
+func noOS(server *baremetalv1.BareMetalServerConfig) bool {
+	return strings.EqualFold(server.GetOsImage(), "none")
+}
+
+func (f *orderFlags) setupPairs(server *baremetalv1.BareMetalServerConfig) [][2]string {
+	if noOS(server) {
+		return [][2]string{{"Operating system", "none"}}
+	}
+	login := server.GetLinuxUsername() + ", without an SSH key"
+	if keys := server.GetSshKeyNames(); len(keys) > 0 {
+		login = server.GetLinuxUsername() + ", with SSH key " + strings.Join(keys, ", ")
+	}
+	pairs := [][2]string{{"Operating system", server.GetOsImage()}, {"Login", login}}
+	if server.GetUserData() != "" {
+		pairs = append(pairs, [2]string{"Setup script", f.userDataFile})
+	}
+	return pairs
+}
+
+// orderDifferences is what sets the order that has the server's name apart from what is asked for
+// now. The name alone does not make it this command's order: scripts give a new key on every run,
+// and the API does not say which key placed an order. So everything asked for that the order shows
+// is compared.
+func (f *orderFlags) orderDifferences(cmd *cobra.Command, client baremetalv1connect.BareMetalOrderServiceClient, order *baremetalv1.BareMetalOrder, line *baremetalv1.BareMetalOrderLine, req *baremetalv1.PreviewBareMetalOrderRequest, server *baremetalv1.BareMetalServerConfig) ([]string, error) {
+	var out []string
+	compare := func(what, ordered, asked string) {
+		if ordered != asked {
+			out = append(out, fmt.Sprintf("%s: %s, not %s", what, defaultString(ordered, "none"), defaultString(asked, "none")))
+		}
+	}
+	compare("Project", order.GetProjectName(), strings.TrimSpace(req.GetProjectName()))
+	if saved := req.GetBuildQuoteName(); saved != "" {
+		// The saved price fixes the server, term, addresses and parts, and names the order it was used for.
+		resp, err := client.GetBareMetalBuildQuote(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalBuildQuoteRequest{Name: saved}))
+		if err != nil {
+			return nil, err
+		}
+		if resp.Msg.GetQuote().GetOrderName() != order.GetName() {
+			out = append(out, fmt.Sprintf("Price: not the saved price %s", lastSegment(saved)))
+		}
+	} else {
+		compare("Server", lastSegment(line.GetSkuName()), lastSegment(req.GetSkuName()))
+		compare("Contract", termText(line.GetTermMonths()), termText(req.GetTermMonths()))
+		compare("Public IPv4 block", fmt.Sprintf("/%d", line.GetPublicIpv4PrefixLen()), fmt.Sprintf("/%d", req.GetPublicIpv4PrefixLen()))
+		compare("Parts", partsText(line.GetBuild().GetParts()), partsText(req.GetBuildSelections()))
+	}
+	setup := line.GetServer()
+	compare("Operating system", defaultString(setup.GetOsImage(), defaultOSImage), server.GetOsImage())
+	compare("Hostname", setup.GetHostname(), server.GetHostname())
+	compare("Login user", defaultString(setup.GetLinuxUsername(), defaultLoginUser), server.GetLinuxUsername())
+	compare("SSH keys", sortedList(setup.GetSshKeyNames()), sortedList(server.GetSshKeyNames()))
+	script := map[bool]string{true: "given"}
+	compare("Setup script", script[setup.GetUserDataSet()], script[server.GetUserData() != ""])
+	compare("Purchase order", order.GetPoNumber(), strings.TrimSpace(f.poNumber))
+	if method := req.GetCollectionMethod(); method != baremetalv1.CollectionMethod_COLLECTION_METHOD_UNSPECIFIED {
+		compare("Payment", output.EnumName(order.GetCollectionMethod()), output.EnumName(method))
+	}
+	return out, nil
+}
+
+// partsText lists parts the way --part takes them, in one order.
+func partsText[P interface {
+	GetGroupKey() string
+	GetOptionKey() string
+	GetQuantity() int32
+}](parts []P) string {
+	var out []string
+	for _, p := range parts {
+		out = append(out, fmt.Sprintf("%s=%s:%d", p.GetGroupKey(), p.GetOptionKey(), p.GetQuantity()))
+	}
+	return sortedList(out)
+}
+
+func sortedList(names []string) string {
+	return strings.Join(slices.Sorted(slices.Values(names)), ", ")
 }
 
 // findOrder returns the organization's order for a server name, and the order's line for it. A name
@@ -872,7 +1002,7 @@ func bmOrdersCommand(opts *rootOptions) *cobra.Command {
 					output.Money(o.GetMonthlyTotalMinor(), o.GetCurrency()), output.Money(o.GetPrepaymentTotalMinor(), o.GetCurrency()), output.Age(o.GetPlacedAtUnix()),
 				})
 			}
-			return cc.writeRows(page, []string{"SERVER", "REFERENCE", "ORDER", "STATE", "NEXT", "MONTHLY", "PREPAID", "AGE"}, rows)
+			return cc.writeRows(page, []string{"SERVER", "REFERENCE", "ORDER", "STATE", "NEXT", "MONTHLY", "IN ADVANCE", "AGE"}, rows)
 		}),
 	}
 	addPageFlags(list, &pages)
@@ -898,7 +1028,10 @@ func bmOrdersCommand(opts *rootOptions) *cobra.Command {
 		Long: `Cancel an order that is not confirmed yet.
 
 What happens to an advance payment that was already paid is shown before the order is
-cancelled. For most orders it is not refunded.`,
+cancelled. For most orders it is not refunded.
+
+A confirmed order is not cancelled here. If a server of it can be cancelled because it is
+late, the command shows from which date. You cancel it on the order's page in the web app.`,
 		Args: cobra.ExactArgs(1),
 		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
 			name := qualifyName(args[0], orderPrefix)
@@ -907,6 +1040,9 @@ cancelled. For most orders it is not refunded.`,
 				return err
 			}
 			order := got.Msg.GetOrder()
+			if order.GetState() == baremetalv1.OrderState_ORDER_STATE_CONFIRMED {
+				return refuseConfirmed(cc.profile.Endpoint, order)
+			}
 			if amount := order.GetPrepaymentTotalMinor(); amount > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "The advance payment of this order is %s before tax. %s\n",
 					output.Money(amount, order.GetCurrency()), cancelledPrepayment(order.GetAgreementPolicyVersion()))
@@ -941,6 +1077,30 @@ cancelled. For most orders it is not refunded.`,
 
 	cmd.AddCommand(list, get, cancel, pay)
 	return cmd
+}
+
+// refuseConfirmed answers a customer who wants to cancel a confirmed order: what can still be
+// cancelled are its servers that are late, and that is done in the web app.
+func refuseConfirmed(endpoint string, order *baremetalv1.BareMetalOrder) error {
+	var late []string
+	for _, l := range order.GetLines() {
+		switch from := l.GetCancelAllowedFromUnix(); l.GetState() {
+		case baremetalv1.OrderLineState_ORDER_LINE_STATE_WAITING_FOR_HOST, baremetalv1.OrderLineState_ORDER_LINE_STATE_INSTALLING,
+			baremetalv1.OrderLineState_ORDER_LINE_STATE_INSTALL_FAILED, baremetalv1.OrderLineState_ORDER_LINE_STATE_TESTING:
+			if from > 0 {
+				late = append(late, fmt.Sprintf("%s, with a full refund from %s (00:00 UTC), if it has not been delivered by then",
+					lastSegment(l.GetServer().GetName()), time.Unix(from, 0).UTC().Format(time.DateOnly)))
+			}
+		}
+	}
+	if len(late) == 0 {
+		return refuse("order %s is confirmed, so it can no longer be cancelled. Contact support if you need help with it", order.GetReference())
+	}
+	page := "the order's page in the web app"
+	if address := appPage(endpoint, order.GetOrganizationName(), "orders/"+lastSegment(order.GetName())); address != "" {
+		page = address
+	}
+	return refuse("order %s is confirmed, so it can no longer be cancelled as a whole. You can still cancel a late server at %s:\n%s", order.GetReference(), page, bullets(late))
 }
 
 // unknownOr is err, or when the change may have been made anyway, where to look before trying again.
@@ -1033,11 +1193,20 @@ func bmQuotesCommand(opts *rootOptions) *cobra.Command {
 // acceptPage is the web page where a quote is accepted, or "" when it cannot be accepted now or the
 // web app's address is not known.
 func acceptPage(endpoint string, quote *baremetalv1.BareMetalQuote) string {
-	app, err := webApp(endpoint)
-	if err != nil || quote.GetState() != baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT {
+	if quote.GetState() != baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT {
 		return ""
 	}
-	return fmt.Sprintf("%s/o/%s/orders/quotes/%s", app, lastSegment(quote.GetOrganizationName()), lastSegment(quote.GetName()))
+	return appPage(endpoint, quote.GetOrganizationName(), "orders/quotes/"+lastSegment(quote.GetName()))
+}
+
+// appPage is the address of an organization's page in the web app, or "" when the app's address is
+// not known.
+func appPage(endpoint, organization, path string) string {
+	app, err := webApp(endpoint)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s/o/%s/%s", app, lastSegment(organization), path)
 }
 
 func bmSavedPricesCommand(opts *rootOptions) *cobra.Command {

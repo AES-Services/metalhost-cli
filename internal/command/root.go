@@ -201,6 +201,11 @@ func loadCommandContext(opts *rootOptions) (*commandContext, error) {
 		// --quiet overrides any configured/explicit format: emit just names.
 		prof.Format = "name"
 	}
+	// Checked before any request: a mistyped format must not surface only when the result of an
+	// order, or of anything else that cannot be undone, is printed.
+	if err := output.CheckFormat(prof.Format); err != nil {
+		return nil, refuse("%v (set with --format, METALHOST_FORMAT or in the profile)", err)
+	}
 	// Persistent --project/--org/--region override the profile defaults for this
 	// invocation. Command-local flags of the same name still win because they're
 	// read directly at their call sites (requireProject, etc.).

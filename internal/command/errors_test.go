@@ -91,7 +91,7 @@ func TestHintsOfBareMetalSales(t *testing.T) {
 		"OFFER_CHANGED":              "metalhost baremetal preview",
 		"SOLD_OUT":                   "metalhost baremetal catalog list",
 		"TERMS_NOT_ACCEPTED":         "--accept-terms",
-		"AUTO_TOP_UP_REQUIRED":       "metalhost wallet auto-recharge configure",
+		"AUTO_TOP_UP_REQUIRED":       "`metalhost wallet auto-recharge configure WALLET --enabled --threshold-minor CENTS --amount-minor CENTS --payment-method payment-methods/ID`",
 		"QUOTE_EXPIRED":              "metalhost baremetal orders list",
 		"COMMITMENT_ACTIVE":          "metalhost baremetal contract end NAME",
 		"REMAINDER_NOT_ACKNOWLEDGED": "Nothing was ended",

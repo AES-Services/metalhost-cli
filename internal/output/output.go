@@ -18,17 +18,32 @@ import (
 // emit raw enum integers and mangled Go field names — diverging from the
 // proto-JSON the dashboard and `vm apply` speak.
 func Write(w io.Writer, format string, value any) error {
+	write, err := writerFor(format)
+	if err != nil {
+		return err
+	}
+	return write(w, value)
+}
+
+// CheckFormat reports a format Write does not know, so a command can refuse it before it changes
+// anything rather than after.
+func CheckFormat(format string) error {
+	_, err := writerFor(format)
+	return err
+}
+
+func writerFor(format string) (func(io.Writer, any) error, error) {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "", "table":
-		return renderTable(w, value)
+		return renderTable, nil
 	case "json":
-		return writeJSON(w, value)
+		return writeJSON, nil
 	case "yaml":
-		return writeYAML(w, value)
+		return writeYAML, nil
 	case "name", "quiet":
-		return renderNames(w, value)
+		return renderNames, nil
 	default:
-		return fmt.Errorf("unknown output format %q", format)
+		return nil, fmt.Errorf("unknown output format %q: want table, json, yaml or name", format)
 	}
 }
 

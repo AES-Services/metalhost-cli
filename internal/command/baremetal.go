@@ -22,7 +22,8 @@ func newBareMetalCommand(opts *rootOptions) *cobra.Command {
 		Example: examples(`
   metalhost baremetal catalog list
   metalhost baremetal preview --sku SKU --term 12
-  metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-2404 --accept-terms VERSION
+  metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-24-04 \
+      --ssh-key-name SSH_KEY --accept-terms VERSION
   metalhost baremetal orders list --open
   metalhost baremetal power web-1 --action reboot
   metalhost baremetal contract end web-1`),
@@ -295,8 +296,8 @@ func bmReinstallCommand(opts *rootOptions) *cobra.Command {
 			return ctx.write(unwrapSingleResource(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&osImage, "os-image", "", "new catalog image id (empty keeps the current image)")
-	cmd.Flags().StringVar(&customImageURL, "custom-image-url", "", "direct image URL (overrides --os-image)")
+	cmd.Flags().StringVar(&osImage, "os-image", "", "new catalog image id, e.g. ubuntu-24-04 (empty keeps the current image)")
+	cmd.Flags().StringVar(&customImageURL, "custom-image-url", "", "direct image URL (overrides --os-image; "+notForCatalogServers+")")
 	cmd.Flags().StringVar(&hostname, "hostname", "", "cloud-init hostname override")
 	cmd.Flags().StringVar(&linuxUser, "user", "", "cloud-init login username override")
 	cmd.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s) (repeatable)")
