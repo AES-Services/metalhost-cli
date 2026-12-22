@@ -122,11 +122,11 @@ func operationName(msg proto.Message) string {
 	if fd := fields.ByName("operation"); fd != nil && fd.Kind() == protoreflect.MessageKind && !fd.IsList() && m.Has(fd) {
 		return stringSubField(m.Get(fd).Message(), "name")
 	}
-	// The message may itself be an Operation: name + a state enum field.
-	if fields.ByName("name") != nil && fields.ByName("state") != nil {
-		if fields.ByName("state").Kind() == protoreflect.EnumKind {
-			return stringSubField(m, "name")
-		}
+	// The message may itself be an Operation. Other resources have a name and a state too (a
+	// server, an order), and asking for one of those as an operation would fail a command whose
+	// request already went through.
+	if m.Descriptor().FullName() == (&opsv1.Operation{}).ProtoReflect().Descriptor().FullName() {
+		return stringSubField(m, "name")
 	}
 	return ""
 }

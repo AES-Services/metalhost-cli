@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
+	"google.golang.org/protobuf/reflect/protoregistry"
+
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
 	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1" // registers the types listColumns names
 	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
 )
 
@@ -151,5 +156,86 @@ func TestTableSingleRecordKeyValue(t *testing.T) {
 	got := buf.String()
 	if !strings.Contains(got, "name:") || !strings.Contains(got, "state:") {
 		t.Fatalf("record view should print key: value lines, got:\n%s", got)
+	}
+}
+
+func testOrder() *baremetalv1.BareMetalOrder {
+	return &baremetalv1.BareMetalOrder{
+		Name: "bare-metal-orders/o-1", State: baremetalv1.OrderState_ORDER_STATE_CONFIRMED, MonthlyTotalMinor: 45000, Currency: "USD",
+		Lines: []*baremetalv1.BareMetalOrderLine{{SkuDisplayName: "Example One", State: baremetalv1.OrderLineState_ORDER_LINE_STATE_HELD,
+			Server: &baremetalv1.BareMetalServerSetup{Name: "bare-metal-instances/web-1"}}},
+	}
+}
+
+// A resource is a record with its parts below it, not a page that holds only its parts.
+func TestResourceRendersItsOwnFieldsAndItsParts(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Write(&buf, "table", testOrder()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"bare-metal-orders/o-1", "CONFIRMED", "$450.00", "LINES:", "SERVER", "web-1", "HELD"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, buf.String())
+		}
+	}
+	buf.Reset()
+	if err := Write(&buf, "name", testOrder()); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "bare-metal-orders/o-1\n" {
+		t.Fatalf("name output %q", buf.String())
+	}
+}
+
+func TestTimesSayWhichSideOfNowTheyAreOn(t *testing.T) {
+	for _, tc := range []struct {
+		offset time.Duration
+		want   string
+	}{
+		{-3*time.Hour - time.Minute, "3h"},
+		{3*time.Hour + time.Minute, "in 3h"},
+		{30 * time.Second, "0s"}, // two clocks that differ, not a deadline
+	} {
+		if got := Age(time.Now().Add(tc.offset).Unix()); got != tc.want {
+			t.Errorf("%v from now: %q, want %q", tc.offset, got, tc.want)
+		}
+	}
+	if got := Age(0); got != "-" {
+		t.Errorf("no time: %q", got)
+	}
+	// Any *_unix time, whatever the word before it.
+	var buf bytes.Buffer
+	quote := &baremetalv1.BareMetalQuote{Name: "bare-metal-quotes/q-1", ValidUntilUnix: time.Now().Add(49 * time.Hour).Unix()}
+	if err := Write(&buf, "table", &baremetalv1.ListBareMetalQuotesResponse{Quotes: []*baremetalv1.BareMetalQuote{quote}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "in 2d") {
+		t.Fatalf("quote list:\n%s", buf.String())
+	}
+}
+
+// A name in listColumns that the message does not have would silently drop its column.
+func TestListColumnsExist(t *testing.T) {
+	for full, names := range listColumns {
+		found, err := protoregistry.GlobalTypes.FindMessageByName(full)
+		if err != nil {
+			t.Errorf("%s: %v", full, err)
+			continue
+		}
+		for _, name := range names {
+			if columnAt(found.Descriptor(), name) == nil {
+				t.Errorf("%s has no scalar field %q", full, name)
+			}
+		}
+	}
+}
+
+func TestPairsAlign(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WritePairs(&buf, [][2]string{{"Longest label", "a"}, {"Short", "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Longest label:  a\nShort:          b\n"; buf.String() != want {
+		t.Fatalf("got\n%swant\n%s", buf.String(), want)
 	}
 }

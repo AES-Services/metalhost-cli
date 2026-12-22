@@ -40,16 +40,24 @@ func renderTable(w io.Writer, value any) error {
 	m := msg.ProtoReflect()
 	color := colorEnabled(w)
 
-	// A response that bundles a primary resource (singular message field) with one or more
-	// sub-collections (repeated message fields) — e.g. GetTicketResponse{ticket, messages} —
-	// renders as the record plus titled sub-tables, not as a bare list of the sub-collection.
-	if subs := populatedRepeatedMessageFields(m); len(subs) > 0 && hasSingularMessageField(m) {
+	// A resource (an order and its lines), and a response that bundles a primary resource
+	// (singular message field) with one or more sub-collections (repeated message fields) — e.g.
+	// GetTicketResponse{ticket, messages} — render as the record plus titled sub-tables, not as a
+	// bare list of the sub-collection.
+	subs := populatedRepeatedMessageFields(m)
+	if isResource(m) || (len(subs) > 0 && hasSingularMessageField(m)) {
 		return renderComposite(w, m, subs, color)
 	}
 	if listFD, ok := primaryListField(m); ok {
 		return renderList(w, m, listFD, color)
 	}
 	return renderRecord(w, m, color)
+}
+
+// isResource reports whether m is a resource itself rather than an RPC's response envelope. Only a
+// response can be a page of results, so a resource's repeated fields are always parts of it.
+func isResource(m protoreflect.Message) bool {
+	return !strings.HasSuffix(string(m.Descriptor().Name()), "Response")
 }
 
 // hasSingularMessageField reports whether m has a non-repeated message field (the "primary
@@ -142,10 +150,48 @@ func renderList(w io.Writer, m protoreflect.Message, listFD protoreflect.FieldDe
 		return err
 	}
 
-	if tok := stringField(m, "next_page_token"); tok != "" {
-		fmt.Fprintf(w, "\nMore results available — re-run with --page-token %s (or --all).\n", tok)
+	return writeMoreResults(w, stringField(m, "next_page_token"))
+}
+
+// writeMoreResults says how to read the next page, when there is one.
+func writeMoreResults(w io.Writer, nextPageToken string) error {
+	if nextPageToken == "" {
+		return nil
 	}
-	return nil
+	_, err := fmt.Fprintf(w, "\nMore results available — re-run with --page-token %s (or --all).\n", nextPageToken)
+	return err
+}
+
+// WriteRows prints a page of results whose columns the caller worked out, for resources whose
+// useful values sit too deep for the generic table. A column named STATE is colored.
+func WriteRows(w io.Writer, headers []string, rows [][]string, nextPageToken string) error {
+	stateCol := -1
+	for i, h := range headers {
+		if isStateKey(h) {
+			stateCol = i
+		}
+	}
+	if err := writeColumns(w, headers, rows, stateCol, colorEnabled(w)); err != nil {
+		return err
+	}
+	return writeMoreResults(w, nextPageToken)
+}
+
+// WritePairs prints aligned "label: value" lines.
+func WritePairs(w io.Writer, pairs [][2]string) error { return printPairs(w, pairs, false) }
+
+// Money formats minor units (cents) the way every table shows them.
+func Money(minor int64, currency string) string { return formatMinor(minor, currency) }
+
+// Age formats a Unix time the way every table shows it.
+func Age(unix int64) string { return humanAge(unix) }
+
+// EnumName is an enum value the way every table shows it: IN_STOCK for STOCK_STATE_IN_STOCK.
+func EnumName(v protoreflect.Enum) string {
+	if ev := v.Descriptor().Values().ByNumber(v.Number()); ev != nil {
+		return trimEnumPrefix(string(v.Descriptor().Name()), string(ev.Name()))
+	}
+	return fmt.Sprintf("%d", v.Number())
 }
 
 // renderItemsTable renders a repeated message field as an aligned table.
@@ -156,15 +202,15 @@ func renderItemsTable(w io.Writer, itemDesc protoreflect.MessageDescriptor, list
 	for i := 0; i < list.Len(); i++ {
 		item := list.Get(i).Message()
 		row := make([]string, len(cols))
-		for c, fd := range cols {
-			row[c] = formatValue(item, fd)
+		for c, col := range cols {
+			row[c] = col.value(item)
 		}
 		rows = append(rows, row)
 	}
 
 	headers := make([]string, len(cols))
-	for i, fd := range cols {
-		headers[i] = columnHeader(fd)
+	for i, col := range cols {
+		headers[i] = col.header()
 	}
 	return writeColumns(w, headers, rows, stateColumnIndex(cols), color)
 }
@@ -183,9 +229,7 @@ func printPairs(w io.Writer, pairs [][2]string, color bool) error {
 	}
 	keyWidth := 0
 	for _, p := range pairs {
-		if len(p[0]) > keyWidth {
-			keyWidth = len(p[0])
-		}
+		keyWidth = max(keyWidth, len(p[0]+":"))
 	}
 	for _, p := range pairs {
 		val := p[1]
@@ -230,22 +274,92 @@ func flattenField(m protoreflect.Message, fd protoreflect.FieldDescriptor, prefi
 	}
 }
 
-// listColumns names the columns of the few resources whose table the priority list below
-// gets wrong. A VM's name is an id the customer never typed; the name they gave it is its
-// hostname, so that comes first and the id stays beside it for the commands that take it.
+// listColumns names the columns of the resources whose table the priority list below gets wrong.
+// A VM's name is an id the customer never typed; the name they gave it is its hostname, so that
+// comes first and the id stays beside it for the commands that take it. A dotted name reads a
+// field of a nested message.
 var listColumns = map[protoreflect.FullName][]string{
 	"aes.compute.v1.VirtualMachine": {
 		"hostname", "name", "state", "datacenter_name", "vcpus", "ram_gib", "gpu_model", "gpu_count",
 	},
+	"aes.baremetal.v1.BareMetalSkuOffer": {
+		"term_months", "monthly_price_minor", "default_monthly_total_minor", "gpu_hour_price",
+	},
+	"aes.baremetal.v1.BareMetalOrderLine": {
+		"server.name", "sku_display_name", "state", "term_months", "line_monthly_minor", "eta_business_days", "status_message",
+	},
+	"aes.baremetal.v1.BareMetalOrderStep":  {"step", "status", "at_unix", "detail"},
+	"aes.baremetal.v1.BareMetalOrderEvent": {"at_unix", "step", "message"},
+	"aes.baremetal.v1.BareMetalQuote": {
+		"reference", "name", "state", "monthly_total_minor", "prepayment_total_minor", "valid_until_unix", "order_name",
+	},
+	"aes.baremetal.v1.BareMetalQuoteLine": {
+		"line_no", "sku_display_name", "quantity", "term_months", "server_monthly_minor", "ipv4_monthly_minor", "prepayment_minor",
+	},
+	"aes.baremetal.v1.BareMetalBuildQuote": {
+		"reference", "name", "sku_display_name", "term_months", "price.monthly_total_minor", "valid_until_unix", "order_name",
+	},
+	"aes.baremetal.v1.BareMetalCommitment": {
+		"lease_name", "state", "term_months", "month_to_month", "monthly_price_minor", "term_end_date", "end_effective_date",
+	},
+	"aes.baremetal.v1.BareMetalScheduleLine": {
+		"due_date", "kind", "amount_minor", "state", "period_start_date", "period_end_date", "invoice_number",
+	},
+	"aes.baremetal.v1.BurnInCheck": {"name", "passed", "detail"},
+	"aes.baremetal.v1.BareMetalHandoverReport": {
+		"category", "description", "reported_at_unix", "resolved", "resolution", "resolution_note",
+	},
+	"aes.invoicing.v1.Invoice": {
+		"number", "name", "kind", "status", "total_minor", "amount_due_minor", "due_date", "overdue",
+	},
+	"aes.invoicing.v1.InvoiceLine": {
+		"description", "service_period_start_date", "service_period_end_date", "amount_minor", "tax_minor",
+	},
+}
+
+// column is one table column: a field, or the path to a field of a nested message.
+type column []protoreflect.FieldDescriptor
+
+func (c column) field() protoreflect.FieldDescriptor { return c[len(c)-1] }
+
+func (c column) value(item protoreflect.Message) string {
+	for _, fd := range c[:len(c)-1] {
+		item = item.Get(fd).Message()
+	}
+	return formatValue(item, c.field())
+}
+
+// header names a nested name after what it names: server.name is the SERVER column.
+func (c column) header() string {
+	if len(c) > 1 && c.field().Name() == "name" {
+		return strings.ToUpper(string(c[len(c)-2].Name()))
+	}
+	return columnHeader(c.field())
+}
+
+// columnAt resolves a listColumns entry, or nil when the message has no such scalar field.
+func columnAt(desc protoreflect.MessageDescriptor, path string) column {
+	var col column
+	parts := strings.Split(path, ".")
+	for i, name := range parts {
+		fd := desc.Fields().ByName(protoreflect.Name(name))
+		last := i == len(parts)-1
+		if fd == nil || fd.IsList() || fd.IsMap() || last != isScalarish(fd) {
+			return nil
+		}
+		col = append(col, fd)
+		desc = fd.Message()
+	}
+	return col
 }
 
 // selectColumns picks a compact, prioritized set of columns for a list item.
-func selectColumns(desc protoreflect.MessageDescriptor) []protoreflect.FieldDescriptor {
+func selectColumns(desc protoreflect.MessageDescriptor) []column {
 	if names, ok := listColumns[desc.FullName()]; ok {
-		var cols []protoreflect.FieldDescriptor
+		var cols []column
 		for _, name := range names {
-			if fd := desc.Fields().ByName(protoreflect.Name(name)); fd != nil && isScalarish(fd) {
-				cols = append(cols, fd)
+			if col := columnAt(desc, name); col != nil {
+				cols = append(cols, col)
 			}
 		}
 		if len(cols) > 0 {
@@ -270,10 +384,10 @@ func selectColumns(desc protoreflect.MessageDescriptor) []protoreflect.FieldDesc
 		fd := fields.Get(i)
 		byName[string(fd.Name())] = fd
 	}
-	var cols []protoreflect.FieldDescriptor
+	var cols []column
 	for _, name := range priority {
 		if fd, ok := byName[name]; ok && isScalarish(fd) {
-			cols = append(cols, fd)
+			cols = append(cols, column{fd})
 		}
 		if len(cols) >= 7 {
 			break
@@ -284,7 +398,7 @@ func selectColumns(desc protoreflect.MessageDescriptor) []protoreflect.FieldDesc
 		for i := 0; i < fields.Len() && len(cols) < 5; i++ {
 			fd := fields.Get(i)
 			if isScalarish(fd) {
-				cols = append(cols, fd)
+				cols = append(cols, column{fd})
 			}
 		}
 	}
@@ -301,7 +415,7 @@ func isScalarish(fd protoreflect.FieldDescriptor) bool {
 func columnHeader(fd protoreflect.FieldDescriptor) string {
 	name := string(fd.Name())
 	switch {
-	case isTimeField(name):
+	case isTimeField(fd):
 		return timeColumnHeader(name)
 	case strings.HasSuffix(name, "_minor"):
 		return strings.ToUpper(strings.TrimSuffix(name, "_minor"))
@@ -312,10 +426,8 @@ func columnHeader(fd protoreflect.FieldDescriptor) string {
 }
 
 // isTimeField reports whether a field holds a unix timestamp the table renders as a relative age.
-func isTimeField(name string) bool {
-	return strings.HasSuffix(name, "_time_unix") || strings.HasSuffix(name, "_at_unix") ||
-		strings.HasSuffix(name, "_seen_unix") || strings.HasSuffix(name, "_start_unix") ||
-		strings.HasSuffix(name, "_end_unix") || name == "timestamp_unix"
+func isTimeField(fd protoreflect.FieldDescriptor) bool {
+	return fd.Kind() == protoreflect.Int64Kind && strings.HasSuffix(string(fd.Name()), "_unix")
 }
 
 // timeColumnHeader derives a distinct header for a unix-time field so messages with several
@@ -335,9 +447,9 @@ func timeColumnHeader(name string) string {
 	return strings.ToUpper(base)
 }
 
-func stateColumnIndex(cols []protoreflect.FieldDescriptor) int {
-	for i, fd := range cols {
-		if isStateKey(string(fd.Name())) {
+func stateColumnIndex(cols []column) int {
+	for i, col := range cols {
+		if isStateKey(string(col.field().Name())) {
 			return i
 		}
 	}
@@ -361,7 +473,7 @@ func formatValue(m protoreflect.Message, fd protoreflect.FieldDescriptor) string
 	name := string(fd.Name())
 	v := m.Get(fd)
 	switch {
-	case isTimeField(name):
+	case isTimeField(fd):
 		return humanAge(v.Int())
 	case strings.HasSuffix(name, "_minor"):
 		return formatMinor(v.Int(), siblingCurrency(m))
@@ -378,7 +490,7 @@ func formatDetail(m protoreflect.Message, fd protoreflect.FieldDescriptor) strin
 	name := string(fd.Name())
 	v := m.Get(fd)
 	switch {
-	case isTimeField(name):
+	case isTimeField(fd):
 		return humanAge(v.Int())
 	case strings.HasSuffix(name, "_minor"):
 		return formatMinor(v.Int(), siblingCurrency(m))
@@ -480,14 +592,21 @@ func formatTimestamp(ts protoreflect.Message) string {
 	return humanAge(ts.Get(secFD).Int())
 }
 
+// humanAge is how long ago a time was ("3h"), or how far ahead it is ("in 3h"): a deadline that
+// has passed must not read like one that has not.
 func humanAge(unix int64) string {
 	if unix <= 0 {
 		return "-"
 	}
 	d := time.Since(time.Unix(unix, 0))
-	if d < 0 {
-		d = -d
+	if d <= -time.Minute {
+		return "in " + spanText(-d)
 	}
+	// Less than a minute ahead is the difference between two clocks.
+	return spanText(max(d, 0))
+}
+
+func spanText(d time.Duration) string {
 	switch {
 	case d < time.Minute:
 		return fmt.Sprintf("%ds", int(d.Seconds()))
@@ -551,7 +670,7 @@ func renderNames(w io.Writer, value any) error {
 		return err
 	}
 	m := msg.ProtoReflect()
-	if listFD, ok := primaryListField(m); ok {
+	if listFD, ok := primaryListField(m); ok && !isResource(m) {
 		list := m.Get(listFD).List()
 		for i := 0; i < list.Len(); i++ {
 			if _, err := fmt.Fprintln(w, recordName(list.Get(i).Message())); err != nil {
