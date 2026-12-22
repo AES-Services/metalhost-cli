@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -89,6 +90,9 @@ func Save(path string, f *File) error {
 	return os.WriteFile(path, b, 0o600)
 }
 
+// ErrProfileNotFound is the selected profile missing from the config file.
+var ErrProfileNotFound = errors.New("profile not found")
+
 func (f *File) Active(profileName string) (*Profile, string, error) {
 	if f.Profiles == nil {
 		f.Profiles = map[string]*Profile{}
@@ -104,7 +108,7 @@ func (f *File) Active(profileName string) (*Profile, string, error) {
 	}
 	p, ok := f.Profiles[profileName]
 	if !ok {
-		return nil, profileName, errors.New("profile not found: " + profileName)
+		return nil, profileName, fmt.Errorf("%w: %s", ErrProfileNotFound, profileName)
 	}
 	return mergeEnv(p), profileName, nil
 }

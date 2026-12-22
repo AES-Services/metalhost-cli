@@ -89,11 +89,11 @@ func newSignupCommand(opts *rootOptions) *cobra.Command {
 		Short: "Open the web page where you create a Metalhost account",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cc, err := loadCommandContext(opts)
+			endpoint, err := signupEndpoint(opts)
 			if err != nil {
 				return err
 			}
-			if err := openSignupPage(cmd.OutOrStdout(), cc.profile.Endpoint); err != nil {
+			if err := openSignupPage(cmd.OutOrStdout(), endpoint); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "Once you have an account, run `metalhost init` to log in here.")
@@ -106,6 +106,26 @@ func newSignupCommand(opts *rootOptions) *cobra.Command {
 		_ = cmd.Flags().MarkDeprecated(name, "you enter it on the sign-up page")
 	}
 	return cmd
+}
+
+// signupEndpoint is the API whose web app has the sign-up page, or "" for production. The selected
+// profile may not exist yet: people sign up before they set one up.
+func signupEndpoint(opts *rootOptions) (string, error) {
+	if opts.endpoint != "" {
+		return opts.endpoint, nil
+	}
+	cfg, err := config.Load(opts.configPath)
+	if err != nil {
+		return "", err
+	}
+	prof, _, err := cfg.Active(opts.profile)
+	if errors.Is(err, config.ErrProfileNotFound) {
+		return os.Getenv("METALHOST_ENDPOINT"), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return prof.Endpoint, nil
 }
 
 // openSignupPage prints the sign-up page's address and tries to open it. The address is always
