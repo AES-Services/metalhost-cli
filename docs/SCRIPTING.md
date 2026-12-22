@@ -97,7 +97,11 @@ Write the terms version and both prices into the script after you have read them
 
 - Exit 0: the order is on stdout. With a key you used before, it can be the order an earlier run placed; it is shown only when it is the order the command asks for.
 - Exit 6: the order may exist, because the server's answer did not arrive or the order could not be printed. Run the same command with the same key. It shows the order if there is one and places it if there is not. Do the same when the command was interrupted (130) or killed.
-- Any other code: this run ordered nothing, and the reason is on stderr. 2 is a refusal to correct first, such as a changed price, a missing SSH key or a server name that another order has. 3 is missing permission, 4 is not logged in, 5 is something that was not found, 9 is a name or ID that is already taken, and 1 is everything else, such as a sold-out server, a quota limit or a key that was used for another order (`CONFLICT`).
+- Any other code: this run ordered nothing, and the reason is on stderr.
+  - 2: the order was refused, nearly always by the check that comes before it. It finds a changed price, a missing SSH key, a sold-out server, a quota limit and a server name that is already taken. The last three carry their reason in brackets: `SOLD_OUT`, `QUOTA_EXCEEDED` and `ALREADY_EXISTS`. To try again later when a server is sold out, look for `(SOLD_OUT)` on stderr, not for an exit code.
+  - 3 is missing permission, 4 is not logged in, and 5 is something that was not found.
+  - 9: the server name was taken in the moment between the check and the order.
+  - 1: every other failure, such as a key that was used for another order (`CONFLICT`), and a server that sold out or a quota that was reached in that same moment.
 
 With a key you used before, codes 1 and 2 can be about the order of an earlier run: `CONFLICT`, or an order that was cancelled, declined or has expired. Look at `metalhost baremetal orders list`, and leave out `--idempotency-key` to order anew.
 

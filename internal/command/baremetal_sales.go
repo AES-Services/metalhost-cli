@@ -645,7 +645,7 @@ not; it never orders twice.`,
 		Args: cobra.ExactArgs(1),
 		Example: examples(`
   metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-24-04 \
-      --ssh-key-name organizations/acme/projects/main/ssh-keys/laptop --accept-terms VERSION`),
+      --ssh-key-name laptop --accept-terms VERSION`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, flag := range removedOrderFlags {
 				if cmd.Flags().Changed(flag.name) {
@@ -662,7 +662,7 @@ not; it never orders twice.`,
 	fl.StringVar(&f.osImage, "os-image", defaultOSImage, "operating system to install: ubuntu-26-04, ubuntu-24-04, ubuntu-22-04 or debian-12")
 	fl.StringVar(&f.hostname, "hostname", "", "cloud-init hostname")
 	fl.StringVar(&f.user, "user", defaultLoginUser, "login user to create")
-	fl.StringSliceVar(&f.sshKeyNames, "ssh-key-name", nil, "SSH key that may log in, by its resource name from metalhost get ssh-key (repeatable; required without --user-data-file)")
+	fl.StringSliceVar(&f.sshKeyNames, "ssh-key-name", nil, "SSH key of the project that may log in, by its name from metalhost get ssh-key (repeatable; required without --user-data-file)")
 	fl.StringVar(&f.userDataFile, "user-data-file", "", "file with a setup script (cloud-init user data) for the first boot")
 	fl.StringVar(&f.poNumber, "po-number", "", "purchase order number to print on invoices")
 	fl.StringVar(&f.note, "note", "", "note for us about this order")
@@ -691,7 +691,7 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 	if err != nil {
 		return err
 	}
-	server, err := f.serverConfig(name)
+	server, err := f.serverConfig(name, project)
 	if err != nil {
 		return err
 	}
@@ -770,14 +770,15 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 
 // serverConfig is how the ordered server is set up. A server that nobody could sign in to is refused:
 // it would be paid for from its handover on, and only a reinstall could open it.
-func (f *orderFlags) serverConfig(name string) (*baremetalv1.BareMetalServerConfig, error) {
+func (f *orderFlags) serverConfig(name, project string) (*baremetalv1.BareMetalServerConfig, error) {
 	server := &baremetalv1.BareMetalServerConfig{
 		Name:    qualifyName(name, serverPrefix),
 		OsImage: strings.TrimSpace(defaultString(f.osImage, defaultOSImage)), Hostname: strings.TrimSpace(f.hostname),
 		LinuxUsername: strings.TrimSpace(defaultString(f.user, defaultLoginUser)),
 	}
 	for _, key := range f.sshKeyNames {
-		if key = strings.TrimSpace(key); key != "" {
+		// `get ssh-key` shows a key without its project, and an order takes only its own project's keys.
+		if key = qualifyName(key, strings.TrimSpace(project)+"/ssh-keys/"); key != "" {
 			server.SshKeyNames = append(server.SshKeyNames, key)
 		}
 	}
@@ -830,7 +831,8 @@ func (f *orderFlags) orderDifferences(cmd *cobra.Command, client baremetalv1conn
 	}
 	compare("Project", order.GetProjectName(), strings.TrimSpace(req.GetProjectName()))
 	if saved := req.GetBuildQuoteName(); saved != "" {
-		// The saved price fixes the server, term, addresses and parts, and names the order it was used for.
+		// The saved price fixes the server, term, addresses, parts and network, and names the order it was
+		// used for.
 		resp, err := client.GetBareMetalBuildQuote(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalBuildQuoteRequest{Name: saved}))
 		if err != nil {
 			return nil, err
@@ -843,6 +845,7 @@ func (f *orderFlags) orderDifferences(cmd *cobra.Command, client baremetalv1conn
 		compare("Contract", termText(line.GetTermMonths()), termText(req.GetTermMonths()))
 		compare("Public IPv4 block", fmt.Sprintf("/%d", line.GetPublicIpv4PrefixLen()), fmt.Sprintf("/%d", req.GetPublicIpv4PrefixLen()))
 		compare("Parts", partsText(line.GetBuild().GetParts()), partsText(req.GetBuildSelections()))
+		compare("Network", networkText(line.GetNetworkAttachment().GetMode()), networkText(req.GetNetworkAttachment().GetMode()))
 	}
 	setup := line.GetServer()
 	compare("Operating system", defaultString(setup.GetOsImage(), defaultOSImage), server.GetOsImage())
@@ -856,6 +859,20 @@ func (f *orderFlags) orderDifferences(cmd *cobra.Command, client baremetalv1conn
 		compare("Payment", output.EnumName(order.GetCollectionMethod()), output.EnumName(method))
 	}
 	return out, nil
+}
+
+// networkText is which networks a server is on. Servers are ordered here on the public one only.
+func networkText(mode baremetalv1.BareMetalNetworkMode) string {
+	switch mode {
+	case baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_UNSPECIFIED, baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_PUBLIC_ONLY:
+		return "public only"
+	case baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_PRIVATE_ONLY:
+		return "private only"
+	case baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_DUAL:
+		return "public and private"
+	default:
+		return output.EnumName(mode)
+	}
 }
 
 // partsText lists parts the way --part takes them, in one order.

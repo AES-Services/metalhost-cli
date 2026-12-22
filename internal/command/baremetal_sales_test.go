@@ -17,6 +17,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
 	"github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1/baremetalv1connect"
@@ -68,6 +69,7 @@ type salesAPI struct {
 	contract   *baremetalv1.BareMetalCommitment
 	asked      *baremetalv1.GetBareMetalCommitmentRequest
 	endPreview *baremetalv1.PreviewEndBareMetalServiceResponse
+	previewErr error
 	endErr     error
 	ended      []*baremetalv1.EndBareMetalServiceRequest
 	kept       *baremetalv1.CancelEndBareMetalServiceRequest
@@ -136,6 +138,9 @@ func (a *salesAPI) GetBareMetalCommitment(_ context.Context, r *connect.Request[
 }
 
 func (a *salesAPI) PreviewEndBareMetalService(context.Context, *connect.Request[baremetalv1.PreviewEndBareMetalServiceRequest]) (*connect.Response[baremetalv1.PreviewEndBareMetalServiceResponse], error) {
+	if a.previewErr != nil {
+		return nil, a.previewErr
+	}
 	return connect.NewResponse(a.endPreview), nil
 }
 
@@ -220,6 +225,18 @@ func (a *salesAPI) GetBareMetalConsoleURL(context.Context, *connect.Request[bare
 
 func (a *salesAPI) GetBareMetalInstance(context.Context, *connect.Request[baremetalv1.GetBareMetalInstanceRequest]) (*connect.Response[baremetalv1.GetBareMetalInstanceResponse], error) {
 	return connect.NewResponse(&baremetalv1.GetBareMetalInstanceResponse{Instance: a.instance}), nil
+}
+
+// apiError is an error as the API sends it, with its reason and metadata.
+func apiError(t *testing.T, code connect.Code, reason, message string, metadata map[string]string) error {
+	t.Helper()
+	detail, err := connect.NewErrorDetail(&anypb.Any{TypeUrl: "type.googleapis.com/google.rpc.ErrorInfo", Value: errorInfoDetail(reason, metadata)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := connect.NewError(code, errors.New(message))
+	out.AddDetail(detail)
+	return out
 }
 
 type cliResult struct {
@@ -366,6 +383,35 @@ func TestOrderSendsExactlyWhatWasPreviewed(t *testing.T) {
 	}
 }
 
+// `get ssh-key` shows a key by the last part of its name, and the API knows it by its whole name.
+func TestOrderTakesAnSSHKeyAsItIsListed(t *testing.T) {
+	for _, project := range []string{testProject, "projects/main", testProject + " "} {
+		whole := strings.TrimSpace(project) + "/ssh-keys/laptop"
+		args := append([]string{"order", "web-1", "--project", project, "--sku", "example-1", "--term", "12", "--accept-terms", "2026-01-01",
+			"--ssh-key-name", "laptop", "--idempotency-key", testKey}, stated...)
+		api := orderAPI()
+		api.project = &projectv1.Project{Name: project, Parent: "organizations/acme"}
+		got := runSales(t, api, false, "", args...)
+		if got.code != 0 || len(api.placed) != 1 {
+			t.Fatalf("%q: code %d, %d placed:\n%s", project, got.code, len(api.placed), got.stderr)
+		}
+		requireText(t, "summary", got.stderr, "ubuntu, with SSH key "+whole)
+		for _, sent := range []*baremetalv1.BareMetalServerConfig{api.previewed.GetServer(), api.placed[0].GetServer()} {
+			if keys := sent.GetSshKeyNames(); len(keys) != 1 || keys[0] != whole {
+				t.Fatalf("%q: sent %q, want %q", project, keys, whole)
+			}
+		}
+
+		// The order it made is then recognised by the same short name.
+		order := testOrder("web-1", baremetalv1.OrderLineState_ORDER_LINE_STATE_HELD)
+		order.ProjectName, order.Lines[0].Server.SshKeyNames = strings.TrimSpace(project), []string{whole}
+		api.orders, api.placed = []*baremetalv1.BareMetalOrder{order}, nil
+		if got = runSales(t, api, false, "", args...); got.code != 0 || len(api.placed) != 0 {
+			t.Fatalf("%q, again: code %d, %d placed:\n%s", project, got.code, len(api.placed), got.stderr)
+		}
+	}
+}
+
 func TestOrderAtASavedPrice(t *testing.T) {
 	api := orderAPI()
 	base := []string{"order", "web-1", "--project", testProject, "--saved-price", "saved-1", "--accept-terms", "2026-01-01", "--ssh-key-name", testSSHKey}
@@ -390,6 +436,9 @@ func TestOrderRefusesBeforePlacing(t *testing.T) {
 	taken := func(p *baremetalv1.PreviewBareMetalOrderResponse) {
 		p.Blockers = []*baremetalv1.BareMetalOrderBlocker{{Reason: "ALREADY_EXISTS", Message: "This server name was already used."}}
 	}
+	soldOut := func(p *baremetalv1.PreviewBareMetalOrderResponse) {
+		p.Blockers = []*baremetalv1.BareMetalOrderBlocker{{Reason: "SOLD_OUT", Message: "This server is sold out."}, {Reason: "QUOTA_EXCEEDED", Message: "You've reached a quota limit."}}
+	}
 	noTerms := []string{"order", "web-1", "--project", testProject, "--sku", "example-1", "--term", "12", "--ssh-key-name", testSSHKey}
 	for _, tc := range []struct {
 		name     string
@@ -404,7 +453,8 @@ func TestOrderRefusesBeforePlacing(t *testing.T) {
 		{"another monthly price", false, nil, orderArgs("--yes", "--expect-monthly-minor", "44999", "--expect-prepayment-minor", "90000"), []string{"monthly total is $450.00, not the $449.99"}},
 		{"another prepayment, at a terminal", true, nil, orderArgs("--expect-prepayment-minor", "0"), []string{"advance payment is $900.00, not the $0.00"}},
 		{"a blocker", false, blocked, orderArgs(stated...), []string{"Turn on automatic top-up. (AUTO_TOP_UP_REQUIRED)", "wallet auto-recharge"}},
-		{"a name already taken", false, taken, orderArgs(stated...), []string{"ALREADY_EXISTS", "baremetal orders list"}},
+		{"a name already taken", false, taken, orderArgs(stated...), []string{"(ALREADY_EXISTS)", "baremetal orders list"}},
+		{"sold out, and over the quota", false, soldOut, orderArgs(stated...), []string{"(SOLD_OUT)", "(QUOTA_EXCEEDED)"}},
 		{"terms not accepted", true, nil, noTerms, []string{"https://example.com/terms", "--accept-terms 2026-01-01"}},
 		{"older terms accepted", true, nil, append(noTerms, "--accept-terms", "2025-01-01"), []string{"version 2026-01-01, not 2025-01-01"}},
 	} {
@@ -562,16 +612,29 @@ func TestOrderWithoutAnAnswerIsNotSentAgain(t *testing.T) {
 	}
 }
 
+// What changes between the preview and the order is refused by the server, with the exit code that
+// docs/SCRIPTING.md gives for it.
 func TestOrderRefusedByTheServerIsNotUnknown(t *testing.T) {
-	api := orderAPI()
-	api.place = func() (*baremetalv1.BareMetalOrder, error) {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("The price changed."))
+	for _, tc := range []struct {
+		code   connect.Code
+		reason string
+		exit   int
+	}{
+		{connect.CodeFailedPrecondition, "OFFER_CHANGED", 2},
+		{connect.CodeResourceExhausted, "SOLD_OUT", 1},
+		{connect.CodeResourceExhausted, "QUOTA_EXCEEDED", 1},
+		{connect.CodeAlreadyExists, "ALREADY_EXISTS", 9},
+	} {
+		api := orderAPI()
+		api.place = func() (*baremetalv1.BareMetalOrder, error) {
+			return nil, apiError(t, tc.code, tc.reason, "It changed.", nil)
+		}
+		got := runSales(t, api, false, "", orderArgs(stated...)...)
+		if got.code != tc.exit || strings.Contains(got.stderr, "do not know") {
+			t.Fatalf("%s: code %d, want %d:\n%s", tc.reason, got.code, tc.exit, got.stderr)
+		}
+		requireText(t, "stderr", got.stderr, "It changed. ("+tc.reason+")")
 	}
-	got := runSales(t, api, false, "", orderArgs(stated...)...)
-	if got.code != 2 || strings.Contains(got.stderr, "do not know") {
-		t.Fatalf("code %d:\n%s", got.code, got.stderr)
-	}
-	requireText(t, "stderr", got.stderr, "The price changed.")
 }
 
 // Finishing an attempt whose answer was lost shows the order it made, on whatever page it is.
@@ -607,6 +670,11 @@ func TestOrderWithTheNameOfAnotherOrder(t *testing.T) {
 	parts := func(cpu string, drives int32) *baremetalv1.BareMetalBuild {
 		return &baremetalv1.BareMetalBuild{Parts: []*baremetalv1.BareMetalBuildPart{{GroupKey: "cpu", OptionKey: cpu, Quantity: 1}, {GroupKey: "drives", OptionKey: "960gb", Quantity: drives}}}
 	}
+	network := func(mode baremetalv1.BareMetalNetworkMode) func(*baremetalv1.BareMetalOrder, *baremetalv1.BareMetalOrderLine) {
+		return func(_ *baremetalv1.BareMetalOrder, l *baremetalv1.BareMetalOrderLine) {
+			l.NetworkAttachment = &baremetalv1.BareMetalNetworkAttachment{Version: 1, Mode: mode}
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*baremetalv1.BareMetalOrder, *baremetalv1.BareMetalOrderLine)
@@ -623,6 +691,10 @@ func TestOrderWithTheNameOfAnotherOrder(t *testing.T) {
 		{"addresses", func(_ *baremetalv1.BareMetalOrder, l *baremetalv1.BareMetalOrderLine) { l.PublicIpv4PrefixLen = 29 }, "Public IPv4 block: /29, not /32"},
 		{"part", func(_ *baremetalv1.BareMetalOrder, l *baremetalv1.BareMetalOrderLine) { l.Build = parts("gold", 2) }, "Parts: cpu=gold:1, drives=960gb:2, not cpu=silver:1, drives=960gb:2"},
 		{"number of a part", func(_ *baremetalv1.BareMetalOrder, l *baremetalv1.BareMetalOrderLine) { l.Build = parts("silver", 4) }, "drives=960gb:4, not"},
+		{"the public network, stated", network(baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_PUBLIC_ONLY), ""},
+		{"a private network too", network(baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_DUAL), "Network: public and private, not public only"},
+		{"only a private network", network(baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_PRIVATE_ONLY), "Network: private only, not public only"},
+		{"a network this version does not know", network(9), "Network: 9, not public only"},
 		{"operating system", func(_ *baremetalv1.BareMetalOrder, l *baremetalv1.BareMetalOrderLine) { l.Server.OsImage = "debian-12" }, "Operating system: debian-12, not ubuntu-26-04"},
 		{"hostname", func(_ *baremetalv1.BareMetalOrder, l *baremetalv1.BareMetalOrderLine) { l.Server.Hostname = "db" }, "Hostname: db, not none"},
 		{"login user", func(_ *baremetalv1.BareMetalOrder, l *baremetalv1.BareMetalOrderLine) { l.Server.LinuxUsername = "ops" }, "Login user: ops, not ubuntu"},
@@ -668,6 +740,8 @@ func TestOrderAtASavedPriceWithAnEarlierKey(t *testing.T) {
 	args := append([]string{"order", "web-1", "--project", testProject, "--saved-price", "saved-1", "--accept-terms", "2026-01-01",
 		"--ssh-key-name", testSSHKey, "--idempotency-key", testKey}, stated...)
 	order := testOrder("web-1", baremetalv1.OrderLineState_ORDER_LINE_STATE_HELD)
+	// The saved price fixes the network too, so a private one is no difference.
+	order.Lines[0].NetworkAttachment = &baremetalv1.BareMetalNetworkAttachment{Version: 1, Mode: baremetalv1.BareMetalNetworkMode_BARE_METAL_NETWORK_MODE_DUAL}
 	for _, tc := range []struct {
 		orderedAs string
 		code      int
@@ -1008,10 +1082,55 @@ func TestContractEndWithoutAnAnswerSaysWhereToLook(t *testing.T) {
 	requireText(t, "stderr", got.stderr, "`metalhost baremetal contract get bare-metal-commitments/c-1`")
 }
 
-// endingContract is a contract set to end on the day its term does.
+// Notice that comes too late says what follows and how to see the amount that ending now costs: the
+// server's own words speak of an amount shown, and none is.
+func TestContractEndAfterTheLastDayToGiveNotice(t *testing.T) {
+	late := func(metadata map[string]string) error {
+		return apiError(t, connect.CodeFailedPrecondition, "NOTICE_PERIOD_PASSED", "You can still end early for the amount shown.", metadata)
+	}
+	dated := late(map[string]string{"next_end_date": "2028-12-31", "request_id": "req-1"})
+	for name, tc := range map[string]struct {
+		preview, end error
+		want         string
+	}{
+		"at the preview":       {dated, nil, "The next date it can end without an extra charge is 2028-12-31."},
+		"while it is answered": {nil, dated, "The next date it can end without an extra charge is 2028-12-31."},
+		"without a next date":  {late(map[string]string{"request_id": "req-1"}), nil, "(NOTICE_PERIOD_PASSED).\nTo see"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := contractAPI(0)
+			api.contract.TermEndDate, api.previewErr, api.endErr = "2027-12-31", tc.preview, tc.end
+			got := runSales(t, api, true, "y\n", "contract", "end", "web-1")
+			if got.code != 2 {
+				t.Fatalf("code %d:\n%s", got.code, got.stderr)
+			}
+			requireText(t, "stderr", got.stderr, "nothing was ended", "the contract of web-1 renews for 12 months on 2027-12-31 (NOTICE_PERIOD_PASSED)", tc.want,
+				"`metalhost baremetal contract end web-1 --now`; it asks before it ends anything", "Request ID: req-1")
+			if strings.Contains(got.stderr, "amount shown") {
+				t.Fatalf("speaks of an amount that is not shown:\n%s", got.stderr)
+			}
+		})
+	}
+}
+
+// A contract that already has its end takes no second notice; ending it at once is still possible.
+func TestContractEndOfAContractThatIsEnding(t *testing.T) {
+	api := endingContract()
+	got := runSales(t, api, true, "y\n", "contract", "end", "web-1")
+	if got.code != 2 || len(api.ended) != 0 || strings.Contains(got.stderr, "[y/N]") {
+		t.Fatalf("code %d, ended %v:\n%s", got.code, api.ended, got.stderr)
+	}
+	requireText(t, "stderr", got.stderr, "the contract of web-1 already ends on 2999-12-31", "`metalhost baremetal contract end web-1 --now`")
+	if got = runSales(t, api, true, "y\n", "contract", "end", "web-1", "--now"); got.code != 0 || len(api.ended) != 1 {
+		t.Fatalf("now: code %d, ended %v:\n%s", got.code, api.ended, got.stderr)
+	}
+}
+
+// endingContract is a contract its customer gave notice for: it ends on the day its term does.
 func endingContract() *salesAPI {
 	api := contractAPI(0)
 	c := api.contract
+	c.EndKind = baremetalv1.EndKind_END_KIND_AT_TERM_END
 	c.State, c.MonthlyPriceMinor, c.Currency = baremetalv1.CommitmentState_COMMITMENT_STATE_ENDING, 45000, "USD"
 	c.TermEndDate, c.EndEffectiveDate = "2999-12-31", "2999-12-31"
 	return api
@@ -1042,6 +1161,29 @@ func TestContractKeep(t *testing.T) {
 		t.Fatalf("no answer: code %d", got.code)
 	}
 	requireText(t, "stderr", got.stderr, "we do not know whether the end was taken back", "`metalhost baremetal contract get bare-metal-commitments/c-1`")
+}
+
+// Only an end that notice set can be taken back, so nobody is asked whether to keep a server that
+// Metalhost ends.
+func TestContractKeepOfAnEndSetByMetalhost(t *testing.T) {
+	for kind, code := range map[baremetalv1.EndKind]int{
+		baremetalv1.EndKind_END_KIND_AT_TERM_END: 0, baremetalv1.EndKind_END_KIND_MONTH_END: 0,
+		baremetalv1.EndKind_END_KIND_EARLY: 2, baremetalv1.EndKind_END_KIND_NONPAYMENT: 2, baremetalv1.EndKind_END_KIND_ADMIN: 2,
+	} {
+		api := endingContract()
+		api.contract.EndKind = kind
+		got := runSales(t, api, true, "y\n", "contract", "keep", "web-1")
+		if got.code != code || (api.kept != nil) != (code == 0) {
+			t.Fatalf("%s: code %d, kept %v:\n%s", kind, got.code, api.kept, got.stderr)
+		}
+		if code == 0 {
+			continue
+		}
+		requireText(t, "stderr", got.stderr, "ends on 2999-12-31", "was set by Metalhost", "Contact support")
+		if strings.Contains(got.stderr, "If you keep it") || strings.Contains(got.stderr, "[y/N]") {
+			t.Fatalf("%s: offers to keep it:\n%s", kind, got.stderr)
+		}
+	}
 }
 
 // Taking back the end of a contract that renews can commit to 12 more months: that is said, with the

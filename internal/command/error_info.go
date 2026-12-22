@@ -19,6 +19,8 @@ const errorDomain = "metalhost.net"
 type errorInfo struct {
 	Reason    string
 	RequestID string
+	// Metadata is what the reason is about, by name, such as next_end_date.
+	Metadata map[string]string
 }
 
 // reasonedError is a connect error decoded from a JSON response, with its
@@ -55,7 +57,7 @@ func errorInfoOf(err error) (errorInfo, bool) {
 // decodeErrorInfo parses google.rpc.ErrorInfo (reason=1, domain=2,
 // metadata=3 map<string,string>) without the googleapis protos.
 func decodeErrorInfo(b []byte) (errorInfo, bool) {
-	var out errorInfo
+	out := errorInfo{Metadata: map[string]string{}}
 	domain := ""
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
@@ -100,11 +102,10 @@ func decodeErrorInfo(b []byte) (errorInfo, bool) {
 					val = string(s)
 				}
 			}
-			if key == "request_id" {
-				out.RequestID = val
-			}
+			out.Metadata[key] = val
 		}
 	}
+	out.RequestID = out.Metadata["request_id"]
 	return out, domain == errorDomain
 }
 
@@ -126,7 +127,7 @@ func errorInfoFromJSON(body []byte) errorInfo {
 	}
 	for _, d := range payload.Details {
 		if d.Type == "google.rpc.ErrorInfo" && d.Debug.Domain == errorDomain {
-			return errorInfo{Reason: d.Debug.Reason, RequestID: d.Debug.Metadata["request_id"]}
+			return errorInfo{Reason: d.Debug.Reason, RequestID: d.Debug.Metadata["request_id"], Metadata: d.Debug.Metadata}
 		}
 	}
 	return errorInfo{}

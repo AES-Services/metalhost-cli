@@ -107,6 +107,12 @@ without owing what remains of it.`,
 			if contract.GetState() != baremetalv1.CommitmentState_COMMITMENT_STATE_ENDING {
 				return refuse("nothing was changed: the contract of %s has no coming end to take back", server)
 			}
+			switch contract.GetEndKind() {
+			case baremetalv1.EndKind_END_KIND_AT_TERM_END, baremetalv1.EndKind_END_KIND_MONTH_END:
+			default:
+				return refuse("nothing was changed: the contract of %s ends on %s, and that end was set by Metalhost, not by notice from you. It cannot be taken back here. Contact support if you want to keep the server",
+					server, contract.GetEndEffectiveDate())
+			}
 			today := time.Now().UTC().Format(time.DateOnly)
 			if err := output.WritePairs(cmd.ErrOrStderr(), keepSummary(server, today, contract)); err != nil {
 				return err
@@ -186,19 +192,23 @@ exactly that amount.`,
 			if err != nil {
 				return err
 			}
+			server := lastSegment(contract.GetLeaseName())
 			timing := baremetalv1.EndTiming_END_TIMING_EARLIEST_WITHOUT_EXTRA_CHARGE
 			if now {
 				timing = baremetalv1.EndTiming_END_TIMING_NOW
+			} else if contract.GetState() == baremetalv1.CommitmentState_COMMITMENT_STATE_ENDING {
+				// The server takes no second notice, and once the last day for one has passed it would answer
+				// that this contract renews.
+				return refuse("nothing was changed: the contract of %s already ends on %s. %s", server, contract.GetEndEffectiveDate(), seeEndNow(server))
 			}
 			preview, err := client.PreviewEndBareMetalService(cmd.Context(), connect.NewRequest(&baremetalv1.PreviewEndBareMetalServiceRequest{
 				CommitmentName: contract.GetName(), Timing: timing,
 			}))
 			if err != nil {
-				return err
+				return lateNotice(err, server, contract)
 			}
 			p := preview.Msg
 			owed := output.Money(p.GetAmountOwedMinor(), p.GetCurrency())
-			server := lastSegment(contract.GetLeaseName())
 			if err := output.WritePairs(cmd.ErrOrStderr(), endSummary(server, now, p)); err != nil {
 				return err
 			}
@@ -228,7 +238,7 @@ exactly that amount.`,
 			})
 			if err != nil {
 				// By its own name: a contract that has ended is no longer found by its server.
-				return unknownOr(err, "the service was ended", "metalhost baremetal contract get "+contract.GetName())
+				return unknownOr(lateNotice(err, server, contract), "the service was ended", "metalhost baremetal contract get "+contract.GetName())
 			}
 			return cc.write(resp)
 		}),
@@ -237,6 +247,24 @@ exactly that amount.`,
 	cmd.Flags().Int64Var(&acknowledged, "acknowledge-amount-minor", 0, "amount in cents you accept to owe; refused unless it is exactly what ending costs")
 	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
 	return cmd
+}
+
+func seeEndNow(server string) string {
+	return fmt.Sprintf("To see what ending it now would leave owed, run `metalhost baremetal contract end %s --now`; it asks before it ends anything", server)
+}
+
+// lateNotice explains a notice that came after the last day for it: the contract renews, and when and
+// how it can still end. The server's own message speaks of an amount that only --now shows.
+func lateNotice(err error, server string, c *baremetalv1.BareMetalCommitment) error {
+	info, _ := errorInfoOf(err)
+	if info.Reason != "NOTICE_PERIOD_PASSED" {
+		return err
+	}
+	text := fmt.Sprintf("nothing was ended: it is too late to give notice for the end of this term, so the contract of %s renews for 12 months on %s (%s).\n", server, c.GetTermEndDate(), info.Reason)
+	if next := info.Metadata["next_end_date"]; next != "" {
+		text += fmt.Sprintf("The next date it can end without an extra charge is %s. Give notice for that after it has renewed.\n", next)
+	}
+	return &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: text + seeEndNow(server)}
 }
 
 func endSummary(server string, now bool, p *baremetalv1.PreviewEndBareMetalServiceResponse) [][2]string {
