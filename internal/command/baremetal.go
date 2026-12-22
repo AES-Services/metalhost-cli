@@ -10,26 +10,37 @@ import (
 	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
 )
 
-// newBareMetalCommand exposes the full bare-metal lifecycle: browse the fleet, quote + order a
-// host lease, run BMC operations (power / reinstall / console / rescue / boot device), and manage
-// the org's bring-your-own-OS ISO library. Mirrors the per-service VM command tree.
+// newBareMetalCommand exposes the full bare-metal lifecycle: order a server from the catalog and
+// follow the order, its handover, contract and invoices (baremetal_sales.go, baremetal_contract.go),
+// run BMC operations (power / reinstall / console / rescue / boot device), and manage the org's
+// bring-your-own-OS ISO library. Mirrors the per-service VM command tree.
 func newBareMetalCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "baremetal",
 		Aliases: []string{"bare-metal", "bm"},
-		Short:   "Browse, lease, and operate bare-metal hosts",
+		Short:   "Order, operate and end bare-metal servers",
 		Example: examples(`
-  metalhost baremetal offers
-  metalhost baremetal quote --host hosts/dal-r740-01 --billing-mode monthly-1
-  metalhost baremetal order my-box --host hosts/dal-r740-01 --os-image ubuntu-2404
-  metalhost baremetal power my-box --action reboot
-  metalhost baremetal iso list`),
+  metalhost baremetal catalog list
+  metalhost baremetal preview --sku SKU --term 12
+  metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-2404 --accept-terms VERSION
+  metalhost baremetal orders list --open
+  metalhost baremetal power web-1 --action reboot
+  metalhost baremetal contract end web-1`),
 	}
 	cmd.AddCommand(
-		bmOffersCommand(opts),
-		bmInventoryCommand(opts),
-		bmQuoteCommand(opts),
+		bmCatalogCommand(opts),
+		bmPreviewCommand(opts),
 		bmOrderCommand(opts),
+		bmOrdersCommand(opts),
+		bmQuotesCommand(opts),
+		bmSavedPricesCommand(opts),
+		bmHandoverCommand(opts),
+		bmContractCommand(opts),
+		bmAutorenewOffCommand(opts),
+		bmInvoicesCommand(opts),
+		bmReplacedCommand("offers", "available"),
+		bmReplacedCommand("quote"),
+		bmInventoryCommand(opts),
 		bmListCommand(opts),
 		bmGetCommand(opts),
 		bmReleaseCommand(opts),
@@ -44,34 +55,16 @@ func newBareMetalCommand(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-// --- Browse / quote / order ---------------------------------------------------------------
-
-func bmOffersCommand(opts *rootOptions) *cobra.Command {
-	var pages pageFlags
-	var dc string
-	cmd := &cobra.Command{
-		Use:     "offers",
-		Aliases: []string{"available"},
-		Short:   "List leasable bare-metal hosts (with specs + monthly price)",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, err := loadCommandContext(opts)
-			if err != nil {
-				return err
-			}
-			client, err := ctx.bareMetalClient()
-			if err != nil {
-				return err
-			}
-			return doList(cmd, ctx, client.ListAvailableBareMetal, &baremetalv1.ListAvailableBareMetalRequest{
-				DatacenterName: qualifyName(dc, "datacenters/"),
-				PageSize:       effectivePageSize(pages),
-				PageToken:      pages.pageToken,
-			}, pages.all)
-		},
+// bmReplacedCommand answers a command whose API call the server no longer takes. It accepts whatever
+// flags the command had, so an old command line gets the explanation instead of "unknown flag".
+func bmReplacedCommand(name string, aliases ...string) *cobra.Command {
+	return &cobra.Command{
+		Use: name, Aliases: aliases, Hidden: true,
+		Short:              "No longer available: " + orderedFromCatalog,
+		Args:               cobra.ArbitraryArgs,
+		FParseErrWhitelist: cobra.FParseErrWhitelist{UnknownFlags: true},
+		RunE:               func(*cobra.Command, []string) error { return refuse("%s", orderedFromCatalog) },
 	}
-	addPageFlags(cmd, &pages)
-	cmd.Flags().StringVar(&dc, "datacenter", "", "filter to one datacenter, e.g. us-dal-1")
-	return cmd
 }
 
 func bmInventoryCommand(opts *rootOptions) *cobra.Command {
@@ -98,118 +91,6 @@ func bmInventoryCommand(opts *rootOptions) *cobra.Command {
 	}
 	addPageFlags(cmd, &pages)
 	cmd.Flags().StringVar(&dc, "datacenter", "", "filter to one datacenter, e.g. us-dal-1")
-	return cmd
-}
-
-func bmQuoteCommand(opts *rootOptions) *cobra.Command {
-	var host, billingModeRaw, currency string
-	var ipv4PrefixLen int32
-	cmd := &cobra.Command{
-		Use:   "quote",
-		Short: "Quote a host lease (hourly rate + monthly prepay)",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx, err := loadCommandContext(opts)
-			if err != nil {
-				return err
-			}
-			mode, err := parseBillingMode(billingModeRaw)
-			if err != nil {
-				return err
-			}
-			client, err := ctx.bareMetalClient()
-			if err != nil {
-				return err
-			}
-			resp, err := client.QuoteBareMetal(cmd.Context(), connect.NewRequest(&baremetalv1.QuoteBareMetalRequest{
-				HostName:            qualifyName(host, "hosts/"),
-				BillingMode:         mode,
-				Currency:            currency,
-				PublicIpv4PrefixLen: ipv4PrefixLen,
-			}))
-			if err != nil {
-				return err
-			}
-			return ctx.write(resp.Msg)
-		},
-	}
-	cmd.Flags().StringVar(&host, "host", "", "host to quote, e.g. hosts/dal-r740-01 (required)")
-	cmd.Flags().StringVar(&billingModeRaw, "billing-mode", "", "BILLING_MODE_HOURLY (default), monthly-1, monthly-3, monthly-6, monthly-12")
-	cmd.Flags().StringVar(&currency, "currency", "", "USD (default) or USDC")
-	cmd.Flags().Int32Var(&ipv4PrefixLen, "ipv4-prefix-len", 0, "public IPv4 block size: 32 (default) / 31 / 30 / 29 / 28")
-	_ = cmd.MarkFlagRequired("host")
-	return cmd
-}
-
-func bmOrderCommand(opts *rootOptions) *cobra.Command {
-	var (
-		project, host, billingModeRaw                string
-		osImage, customImageURL, hostname, linuxUser string
-		userData                                     string
-		sshKeyNames, labelPairs, annotationPairs     []string
-		autorenew                                    bool
-		ipv4PrefixLen                                int32
-	)
-	cmd := &cobra.Command{
-		Use:     "order NAME",
-		Aliases: []string{"create", "lease"},
-		Short:   "Lease a bare-metal host (NAME is a bare slug or bare-metal-instances/<slug>)",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, err := loadCommandContext(opts)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(host) == "" {
-				return fmt.Errorf("--host is required (see `metalhost baremetal offers`)")
-			}
-			projectName, err := requireProject(ctx, project)
-			if err != nil {
-				return err
-			}
-			mode, err := parseBillingMode(billingModeRaw)
-			if err != nil {
-				return err
-			}
-			client, err := ctx.bareMetalClient()
-			if err != nil {
-				return err
-			}
-			resp, err := client.CreateBareMetalInstance(cmd.Context(), connect.NewRequest(&baremetalv1.CreateBareMetalInstanceRequest{
-				Name:                qualifyName(args[0], "bare-metal-instances/"),
-				ProjectName:         projectName,
-				HostName:            qualifyName(host, "hosts/"),
-				BillingMode:         mode,
-				Autorenew:           autorenew,
-				OsImage:             osImage,
-				CustomImageUrl:      customImageURL,
-				Hostname:            hostname,
-				LinuxUsername:       linuxUser,
-				SshKeyNames:         sshKeyNames,
-				UserData:            userData,
-				PublicIpv4PrefixLen: ipv4PrefixLen,
-				Labels:              stringMapFromPairs(labelPairs),
-				Annotations:         stringMapFromPairs(annotationPairs),
-			}))
-			if err != nil {
-				return err
-			}
-			return ctx.write(unwrapSingleResource(resp.Msg))
-		},
-	}
-	cmd.Flags().StringVar(&project, "project", "", "project (defaults to active profile project)")
-	cmd.Flags().StringVar(&host, "host", "", "specific host to lease, e.g. hosts/dal-r740-01 (required)")
-	cmd.Flags().StringVar(&billingModeRaw, "billing-mode", "", "BILLING_MODE_HOURLY (default), monthly-1, monthly-3, monthly-6, monthly-12")
-	cmd.Flags().BoolVar(&autorenew, "autorenew", false, "auto-renew a prepaid monthly term (ignored for hourly)")
-	cmd.Flags().StringVar(&osImage, "os-image", "", "catalog image id for a managed install, e.g. ubuntu-2404")
-	cmd.Flags().StringVar(&customImageURL, "custom-image-url", "", "direct image URL (overrides --os-image)")
-	cmd.Flags().StringVar(&hostname, "hostname", "", "cloud-init hostname")
-	cmd.Flags().StringVar(&linuxUser, "user", "", "cloud-init login username")
-	cmd.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s) (repeatable)")
-	cmd.Flags().StringVar(&userData, "user-data", "", "cloud-init user-data (#cloud-config YAML)")
-	cmd.Flags().Int32Var(&ipv4PrefixLen, "ipv4-prefix-len", 0, "public IPv4 block size: 32 (default) / 31 / 30 / 29 / 28")
-	cmd.Flags().StringSliceVar(&labelPairs, "label", nil, "labels as key=value (repeatable)")
-	cmd.Flags().StringSliceVar(&annotationPairs, "annotation", nil, "annotations as key=value (repeatable)")
-	_ = cmd.MarkFlagRequired("host")
 	return cmd
 }
 
@@ -275,8 +156,11 @@ func bmReleaseCommand(opts *rootOptions) *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "release NAME",
-		Short: "Release a bare-metal lease (refused while a monthly term is active)",
-		Args:  cobra.ExactArgs(1),
+		Short: "Release a server without a contract (refused while a monthly term is active)",
+		Long: `Release a server that is not under a contract. It is refused while a prepaid monthly term
+is active. A server ordered from the catalog is under a contract: end that one with
+"metalhost baremetal contract end NAME".`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
@@ -306,7 +190,7 @@ func bmReleaseCommand(opts *rootOptions) *cobra.Command {
 func bmRenewCommand(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "renew NAME",
-		Short: "Renew a prepaid monthly lease immediately",
+		Short: "Renew a prepaid server without a contract now",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
@@ -327,6 +211,15 @@ func bmRenewCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 }
+
+// notForCatalogServers and ownBootOnlyLong describe the commands that pick what a server boots from.
+// The API refuses them on a server it installed from the catalog; other servers still take them.
+const (
+	notForCatalogServers = "not for servers installed from the catalog"
+	ownBootOnlyLong      = `These commands choose what a server boots from. They are refused on a server installed from
+the catalog, which boots the operating system it was installed with. To change that one, use
+"metalhost baremetal reinstall NAME".`
+)
 
 // --- BMC operations -----------------------------------------------------------------------
 
@@ -415,7 +308,7 @@ func bmReinstallCommand(opts *rootOptions) *cobra.Command {
 func bmConsoleCommand(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "console NAME",
-		Short: "Get a short-lived BMC KVM console URL (+ VNC password)",
+		Short: "Open a short-lived console address",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
@@ -432,18 +325,25 @@ func bmConsoleCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return ctx.write(resp.Msg)
+			if err := ctx.write(resp.Msg); err != nil {
+				return err
+			}
+			if ctx.tableFormat() && resp.Msg.GetViewerUrl() != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), "\nOpen viewerUrl in a browser within 60 seconds. It works once.")
+			}
+			return nil
 		},
 	}
 }
 
 func bmRescueCommand(opts *rootOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "rescue", Short: "Enter or exit BMC rescue mode"}
+	cmd := &cobra.Command{Use: "rescue", Short: "Enter or exit BMC rescue mode (" + notForCatalogServers + ")", Long: ownBootOnlyLong}
 
 	var rescueImageURL string
 	enter := &cobra.Command{
 		Use:   "enter NAME",
 		Short: "Boot the host into rescue mode (one-time boot override + power cycle)",
+		Long:  ownBootOnlyLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
@@ -496,7 +396,8 @@ func bmBootDeviceCommand(opts *rootOptions) *cobra.Command {
 	var device string
 	cmd := &cobra.Command{
 		Use:   "boot-device NAME",
-		Short: "Set the one-time boot device (disk | cdrom | pxe) and power-cycle",
+		Short: "Set the one-time boot device (disk | cdrom | pxe) and power-cycle (" + notForCatalogServers + ")",
+		Long:  ownBootOnlyLong,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
@@ -529,7 +430,7 @@ func bmBootDeviceCommand(opts *rootOptions) *cobra.Command {
 // --- ISO library (bring-your-own-OS) ------------------------------------------------------
 
 func bmISOCommand(opts *rootOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "iso", Short: "Manage the org's install-ISO library + virtual media"}
+	cmd := &cobra.Command{Use: "iso", Short: "Manage the org's install-ISO library + virtual media (" + notForCatalogServers + ")", Long: ownBootOnlyLong}
 	cmd.AddCommand(
 		bmISOListCommand(opts),
 		bmISOUploadURLCommand(opts),

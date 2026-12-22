@@ -2,6 +2,7 @@ package command
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -67,6 +68,29 @@ func TestPublicCommandSurface(t *testing.T) {
 	for _, name := range want {
 		if _, _, err := cmd.Find([]string{name}); err != nil {
 			t.Fatalf("missing command %q: %v", name, err)
+		}
+	}
+	bareMetal, _, err := cmd.Find([]string{"baremetal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"catalog list", "catalog get", "catalog parts", "preview", "order",
+		"orders list", "orders get", "orders cancel", "orders pay",
+		"quotes list", "quotes get", "saved-prices list", "saved-prices get", "saved-prices delete",
+		"handover get", "handover accept", "handover report",
+		"contract list", "contract get", "contract schedule", "contract end", "contract keep",
+		"autorenew-off", "invoices list", "invoices get", "invoices pdf",
+		"list", "get", "power", "reinstall", "console",
+	} {
+		found, rest, err := bareMetal.Find(strings.Fields(path))
+		if err != nil || len(rest) != 0 || found.Hidden || found.Short == "" {
+			t.Fatalf("baremetal %s: found %q, left %v, hidden %v, %v", path, found.CommandPath(), rest, found.Hidden, err)
+		}
+	}
+	for _, name := range []string{"offers", "available", "quote"} {
+		if found, _, err := bareMetal.Find([]string{name}); err != nil || !found.Hidden {
+			t.Fatalf("baremetal %s must stay, hidden, to say what replaced it: %v", name, err)
 		}
 	}
 	if _, _, err := cmd.Find([]string{"admin"}); err == nil {

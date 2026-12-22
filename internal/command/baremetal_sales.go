@@ -1,0 +1,1097 @@
+package command
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"connectrpc.com/connect"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"github.com/AES-Services/metalhost-cli/internal/output"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
+	baremetalv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1/baremetalv1connect"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
+)
+
+// Ordering a server from the catalog: what is for sale, what an order would cost, placing it, and
+// following it. An order takes money and commits its organization to a term, so nothing here is
+// sent twice and nothing is ordered at a price or under terms the caller did not state.
+
+const (
+	skuPrefix        = "bare-metal-skus/"
+	serverPrefix     = "bare-metal-instances/"
+	orderPrefix      = "bare-metal-orders/"
+	quotePrefix      = "bare-metal-quotes/"
+	savedPricePrefix = "bare-metal-build-quotes/"
+	// addressPrefixLen is the public IPv4 block a server gets unless another is asked for: one
+	// address.
+	addressPrefixLen = 32
+)
+
+// withClient adapts a command body to cobra: it loads the profile and a service client first.
+func withClient[C any](opts *rootOptions, newClient func(*commandContext) (C, error), run func(cmd *cobra.Command, args []string, cc *commandContext, client C) error) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		cc, err := loadCommandContext(opts)
+		if err != nil {
+			return err
+		}
+		client, err := newClient(cc)
+		if err != nil {
+			return err
+		}
+		return run(cmd, args, cc, client)
+	}
+}
+
+// requireOrgName is requireOrg with a bare slug accepted.
+func requireOrgName(cc *commandContext) (string, error) {
+	org, err := requireOrg(cc, "")
+	if err != nil {
+		return "", err
+	}
+	return qualifyName(org, "organizations/"), nil
+}
+
+// projectOrganization is the organization a project belongs to. The profile's organization is only
+// a default and can be another one.
+func projectOrganization(cmd *cobra.Command, cc *commandContext, project string) (string, error) {
+	if org, _, ok := strings.Cut(project, "/projects/"); ok && strings.HasPrefix(org, "organizations/") {
+		return org, nil
+	}
+	client, err := cc.projectClient()
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.GetProject(cmd.Context(), connect.NewRequest(&projectv1.GetProjectRequest{Name: project}))
+	if err != nil {
+		return "", err
+	}
+	return resp.Msg.GetProject().GetParent(), nil
+}
+
+// stdinIsTerminal reports whether a person can answer a question. A variable so tests can stand in
+// for one.
+var stdinIsTerminal = func(cmd *cobra.Command) bool {
+	f, ok := cmd.InOrStdin().(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+// confirm asks a yes/no question unless --yes answered it. Anything but yes stops the command.
+func confirm(cmd *cobra.Command, yes bool, question string) error {
+	if yes {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(newPromptReader(cmd).readLine(question + " [y/N]: "))) {
+	case "y", "yes":
+		return nil
+	}
+	return &exitError{code: exitGeneric, message: "aborted; nothing was changed"}
+}
+
+// --- Catalog ------------------------------------------------------------------------------
+
+func bmCatalogCommand(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "catalog", Short: "Servers for sale: configurations, prices, availability and parts"}
+
+	var pages pageFlags
+	var dc string
+	var gpu bool
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List the servers for sale",
+		RunE: withClient(opts, (*commandContext).bareMetalCatalogClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client baremetalv1connect.BareMetalCatalogServiceClient) error {
+			page, err := invokeList(cmd, client.ListBareMetalSkus, &baremetalv1.ListBareMetalSkusRequest{
+				DatacenterName: qualifyName(dc, "datacenters/"), GpuOnly: gpu,
+				PageSize: effectivePageSize(pages), PageToken: pages.pageToken,
+			}, pages.all)
+			if err != nil {
+				return err
+			}
+			var rows [][]string
+			for _, sku := range page.(*baremetalv1.ListBareMetalSkusResponse).GetSkus() {
+				rows = append(rows, []string{
+					lastSegment(sku.GetName()), sku.GetDisplayName(), skuLocation(sku), gpuText(sku), stockText(sku.GetStock()), lowestPrice(sku),
+				})
+			}
+			return cc.writeRows(page, []string{"SKU", "SERVER", "LOCATION", "GPU", "DELIVERY", "MONTHLY FROM"}, rows)
+		}),
+	}
+	addPageFlags(list, &pages)
+	list.Flags().StringVar(&dc, "datacenter", "", "only servers in this datacenter, e.g. us-dal-1")
+	list.Flags().BoolVar(&gpu, "gpu", false, "only servers with GPUs")
+
+	get := &cobra.Command{
+		Use:   "get SKU",
+		Short: "Show one server and its price for each contract length",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalCatalogClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalCatalogServiceClient) error {
+			resp, err := invoke(cmd, client.GetBareMetalSku, &baremetalv1.GetBareMetalSkuRequest{Name: qualifyName(args[0], skuPrefix)})
+			if err != nil {
+				return err
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+
+	var months int32
+	parts := &cobra.Command{
+		Use:   "parts SKU",
+		Short: "Show the parts of a server built to order, with their monthly prices",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalCatalogClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalCatalogServiceClient) error {
+			resp, err := invoke(cmd, client.GetBareMetalConfigurator, &baremetalv1.GetBareMetalConfiguratorRequest{SkuName: qualifyName(args[0], skuPrefix)})
+			if err != nil {
+				return err
+			}
+			c := resp.(*baremetalv1.GetBareMetalConfiguratorResponse).GetConfigurator()
+			terms := offeredTerms(c.GetSku())
+			if months == 0 && len(terms) > 0 {
+				months = terms[0]
+			}
+			var rows [][]string
+			for _, g := range c.GetGroups() {
+				for _, o := range g.GetOptions() {
+					price, ok := partPrice(o, months)
+					if !ok {
+						return refuse("this server is not offered for %s; it is offered for %s", termText(months), termsText(terms))
+					}
+					rows = append(rows, []string{
+						g.GetKey() + "=" + o.GetKey(), o.GetLabel(), chooseText(g), strconv.Itoa(int(o.GetDefaultQuantity())), price, requiresText(o),
+					})
+				}
+			}
+			if err := cc.writeRows(resp, []string{"PART", "WHAT IT IS", "CHOOSE", "STANDARD", "MONTHLY EACH", "ONLY WITH"}, rows); err != nil {
+				return err
+			}
+			if cc.tableFormat() {
+				fmt.Fprintf(cmd.ErrOrStderr(), "\nPrices are for %s, before tax. Choose with --part GROUP=CHOICE, or --part GROUP=CHOICE:QUANTITY.\n", termText(months))
+			}
+			return nil
+		}),
+	}
+	parts.Flags().Int32Var(&months, "term", 0, "contract length in months to price the parts for (defaults to the shortest offered)")
+
+	cmd.AddCommand(list, get, parts)
+	return cmd
+}
+
+func lastSegment(name string) string { return name[strings.LastIndexByte(name, '/')+1:] }
+
+func skuLocation(sku *baremetalv1.BareMetalSku) string {
+	if name := strings.TrimSpace(sku.GetDatacenterDisplayName()); name != "" {
+		return name
+	}
+	return lastSegment(sku.GetDatacenterName())
+}
+
+func gpuText(sku *baremetalv1.BareMetalSku) string {
+	if sku.GetGpuCount() == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%dx %s", sku.GetGpuCount(), sku.GetGpuModel())
+}
+
+// lowestPrice is the cheapest monthly price offered, with one public IPv4 address where the
+// catalog states it, and the contract length it is for.
+func lowestPrice(sku *baremetalv1.BareMetalSku) string {
+	best := ""
+	var lowest int64
+	for _, o := range sku.GetOffers() {
+		monthly := o.GetMonthlyPriceMinor()
+		if o.DefaultMonthlyTotalMinor != nil {
+			monthly = o.GetDefaultMonthlyTotalMinor()
+		}
+		if best == "" || monthly < lowest {
+			lowest = monthly
+			best = fmt.Sprintf("%s (%s)", output.Money(monthly, o.GetCurrency()), termText(o.GetTermMonths()))
+		}
+	}
+	if best == "" {
+		return "-"
+	}
+	return best
+}
+
+func offeredTerms(sku *baremetalv1.BareMetalSku) []int32 {
+	var out []int32
+	for _, o := range sku.GetOffers() {
+		out = append(out, o.GetTermMonths())
+	}
+	return out
+}
+
+func termText(months int32) string {
+	if months == 1 {
+		return "month to month"
+	}
+	return fmt.Sprintf("%d months", months)
+}
+
+func termsText(terms []int32) string {
+	var out []string
+	for _, t := range terms {
+		out = append(out, termText(t))
+	}
+	return strings.Join(out, ", ")
+}
+
+func partPrice(o *baremetalv1.BareMetalBuildOption, months int32) (string, bool) {
+	for _, p := range o.GetPrices() {
+		if p.GetTermMonths() == months {
+			return output.Money(p.GetMonthlyMinor(), ""), true
+		}
+	}
+	return "", false
+}
+
+// chooseText is how many of a group's choices a build takes.
+func chooseText(g *baremetalv1.BareMetalBuildGroup) string {
+	switch {
+	case g.GetKind() != baremetalv1.BuildGroupKind_BUILD_GROUP_KIND_COUNTED:
+		return "one"
+	case g.GetMinTotal() == g.GetMaxTotal():
+		return fmt.Sprintf("%d in all", g.GetMaxTotal())
+	default:
+		return fmt.Sprintf("%d to %d in all", g.GetMinTotal(), g.GetMaxTotal())
+	}
+}
+
+func requiresText(o *baremetalv1.BareMetalBuildOption) string {
+	var out []string
+	for _, r := range o.GetRequires() {
+		out = append(out, r.GetGroupKey()+"="+strings.Join(r.GetOptionKeys(), "|"))
+	}
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, ", ")
+}
+
+func stockText(s *baremetalv1.BareMetalStockInfo) string {
+	switch s.GetState() {
+	case baremetalv1.StockState_STOCK_STATE_IN_STOCK:
+		return "in stock"
+	case baremetalv1.StockState_STOCK_STATE_SOLD_AHEAD, baremetalv1.StockState_STOCK_STATE_BUILT_TO_ORDER:
+		if s.GetEtaBusinessDays() == 1 {
+			return "about 1 business day"
+		}
+		return fmt.Sprintf("about %d business days", s.GetEtaBusinessDays())
+	case baremetalv1.StockState_STOCK_STATE_SOLD_OUT:
+		return "sold out"
+	default:
+		return "unknown"
+	}
+}
+
+// --- What to order ------------------------------------------------------------------------
+
+// orderSelection is what is ordered: a server, term, addresses and parts, or a saved price, which
+// fixes all four.
+type orderSelection struct {
+	sku, savedPrice, payment string
+	term, prefixLen          int32
+	parts                    []string
+}
+
+func (s *orderSelection) addFlags(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.StringVar(&s.sku, "sku", "", "server to order, from baremetal catalog list")
+	f.Int32Var(&s.term, "term", 0, "contract length in months; 1 is month to month")
+	f.Int32Var(&s.prefixLen, "ipv4-prefix-len", 0, "public IPv4 block size: 32 (one address, the default) / 31 / 30 / 29 / 28")
+	f.StringArrayVar(&s.parts, "part", nil, "chosen part of a server built to order, as GROUP=CHOICE or GROUP=CHOICE:QUANTITY (repeatable; see baremetal catalog parts)")
+	f.StringVar(&s.savedPrice, "saved-price", "", "order at a saved price, from baremetal saved-prices list, instead of --sku, --term, --ipv4-prefix-len and --part")
+	f.StringVar(&s.payment, "payment", "", "wallet or invoice (defaults to what the account and the amount call for)")
+}
+
+func (s *orderSelection) previewRequest(project string) (*baremetalv1.PreviewBareMetalOrderRequest, error) {
+	method, err := parseCollectionMethod(s.payment)
+	if err != nil {
+		return nil, err
+	}
+	req := &baremetalv1.PreviewBareMetalOrderRequest{ProjectName: project, CollectionMethod: method}
+	if s.savedPrice != "" {
+		if s.sku != "" || s.term != 0 || s.prefixLen != 0 || len(s.parts) > 0 {
+			return nil, refuse("a saved price already fixes the server, term, addresses and parts: leave out --sku, --term, --ipv4-prefix-len and --part")
+		}
+		req.BuildQuoteName = qualifyName(s.savedPrice, savedPricePrefix)
+		return req, nil
+	}
+	if s.sku == "" {
+		return nil, refuse("choose a server with --sku (see `metalhost baremetal catalog list`), or a saved price with --saved-price")
+	}
+	if s.term < 1 {
+		return nil, refuse("choose the contract length in months with --term; 1 is month to month")
+	}
+	req.SkuName = qualifyName(s.sku, skuPrefix)
+	req.TermMonths = s.term
+	req.PublicIpv4PrefixLen = s.addressBlock()
+	req.BuildSelections, err = parseParts(s.parts)
+	return req, err
+}
+
+func (s *orderSelection) addressBlock() int32 {
+	if s.prefixLen == 0 {
+		return addressPrefixLen
+	}
+	return s.prefixLen
+}
+
+func parseCollectionMethod(raw string) (baremetalv1.CollectionMethod, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return baremetalv1.CollectionMethod_COLLECTION_METHOD_UNSPECIFIED, nil
+	case "wallet":
+		return baremetalv1.CollectionMethod_COLLECTION_METHOD_WALLET, nil
+	case "invoice":
+		return baremetalv1.CollectionMethod_COLLECTION_METHOD_INVOICE, nil
+	default:
+		return 0, refuse("invalid --payment %q: want wallet or invoice", raw)
+	}
+}
+
+// parseParts reads GROUP=CHOICE and GROUP=CHOICE:QUANTITY. Whether a part exists and fits is the
+// server's to say. The quantity follows a colon because a choice's own key may end in digits.
+func parseParts(raw []string) ([]*baremetalv1.BareMetalBuildSelection, error) {
+	var out []*baremetalv1.BareMetalBuildSelection
+	for _, part := range raw {
+		group, choice, ok := strings.Cut(strings.TrimSpace(part), "=")
+		choice, count, counted := strings.Cut(choice, ":")
+		quantity := 1
+		if counted {
+			n, err := strconv.ParseInt(count, 10, 32)
+			if err != nil || n < 1 {
+				return nil, refuse("invalid --part %q: the quantity after the colon must be a whole number of at least 1", part)
+			}
+			quantity = int(n)
+		}
+		if !ok || group == "" || choice == "" {
+			return nil, refuse("invalid --part %q: want GROUP=CHOICE or GROUP=CHOICE:QUANTITY", part)
+		}
+		out = append(out, &baremetalv1.BareMetalBuildSelection{GroupKey: group, OptionKey: choice, Quantity: int32(quantity)})
+	}
+	return out, nil
+}
+
+// --- Preview ------------------------------------------------------------------------------
+
+func bmPreviewCommand(opts *rootOptions) *cobra.Command {
+	var sel orderSelection
+	cmd := &cobra.Command{
+		Use:   "preview",
+		Short: "Show what an order would cost and commit to, without ordering",
+		Args:  cobra.NoArgs,
+		Example: examples(`
+  metalhost baremetal preview --sku SKU --term 12
+  metalhost baremetal preview --sku SKU --term 1 --part cpu=silver --part drives=960gb:2`),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			project, err := requireProject(cc, "")
+			if err != nil {
+				return err
+			}
+			req, err := sel.previewRequest(project)
+			if err != nil {
+				return err
+			}
+			resp, err := client.PreviewBareMetalOrder(cmd.Context(), connect.NewRequest(req))
+			if err != nil {
+				return err
+			}
+			if !cc.tableFormat() {
+				return cc.write(resp.Msg)
+			}
+			w := cmd.OutOrStdout()
+			if err := writeOrderSummary(w, resp.Msg); err != nil {
+				return err
+			}
+			if problems := blockerTexts(resp.Msg.GetBlockers()); len(problems) > 0 {
+				fmt.Fprintf(w, "\nThis cannot be ordered yet:\n%s\n", bullets(problems))
+				return nil
+			}
+			fmt.Fprintf(w, "\nTo order it: metalhost baremetal order NAME, with the same flags%s.\nFrom a script, add --yes%s.\n",
+				acceptTermsText(resp.Msg), expectText(resp.Msg.GetPrice()))
+			return nil
+		}),
+	}
+	sel.addFlags(cmd)
+	return cmd
+}
+
+func acceptTermsText(p *baremetalv1.PreviewBareMetalOrderResponse) string {
+	if p.GetTermsVersion() == "" {
+		return ""
+	}
+	return " and --accept-terms " + p.GetTermsVersion()
+}
+
+func expectText(price *baremetalv1.BareMetalPriceBreakdown) string {
+	return fmt.Sprintf(" --expect-monthly-minor %d --expect-prepayment-minor %d", price.GetMonthlyTotalMinor(), price.GetPrepaymentMinor())
+}
+
+func bullets(lines []string) string { return "  - " + strings.Join(lines, "\n  - ") }
+
+// blockerTexts says what stops an order, in the server's words.
+func blockerTexts(blockers []*baremetalv1.BareMetalOrderBlocker) []string {
+	var out []string
+	for _, b := range blockers {
+		text := fmt.Sprintf("%s (%s)", b.GetMessage(), b.GetReason())
+		if b.GetReason() == "ALREADY_EXISTS" {
+			// The name may be taken by this very order, placed by a request whose answer was lost.
+			text += " You may have ordered it already: check `metalhost baremetal orders list` before you order under another name."
+		} else if hint := hintForReason(b.GetReason()); hint != "" {
+			text += " " + hint
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse) error {
+	price := p.GetPrice()
+	money := func(minor int64) string { return output.Money(minor, price.GetCurrency()) }
+	pairs := [][2]string{
+		{"Server", fmt.Sprintf("%s (%s) in %s", p.GetSku().GetDisplayName(), lastSegment(p.GetSku().GetName()), skuLocation(p.GetSku()))},
+	}
+	if summary := p.GetBuild().GetSummary(); summary != "" {
+		pairs = append(pairs, [2]string{"Parts", summary})
+	}
+	pairs = append(pairs,
+		[2]string{"Contract", termText(p.GetTermMonths()) + renewalText(p)},
+		[2]string{"Public IPv4 addresses", strconv.Itoa(int(price.GetIpv4Count()))},
+	)
+
+	monthly := fmt.Sprintf("%s before tax (server %s, IPv4 %s)", money(price.GetMonthlyTotalMinor()), money(price.GetServerMonthlyMinor()), money(price.GetIpv4MonthlyMinor()))
+	if price.GetTaxEstimateAvailable() {
+		monthly += fmt.Sprintf(", plus about %s tax", money(price.GetMonthlyTaxEstimateMinor()))
+	}
+	pairs = append(pairs, [2]string{"Monthly total", monthly})
+
+	paid := "nothing"
+	if price.GetPrepaymentMinor() > 0 {
+		paid = money(price.GetPrepaymentMinor()) + " before tax"
+		if price.PrepaymentTaxEstimateMinor != nil {
+			paid += fmt.Sprintf(", plus about %s tax", money(price.GetPrepaymentTaxEstimateMinor()))
+		}
+		paid = sentences(paid+".", price.GetPrepaymentExplanation(), cancelledPrepayment(p.GetAgreementPolicyVersion()))
+	}
+	pairs = append(pairs, [2]string{"Paid in advance", paid})
+
+	if mc := price.GetMinimumCommitment(); mc != nil {
+		pairs = append(pairs, [2]string{"Minimum commitment", sentences(money(mc.GetTotalMinor())+" before tax.", mc.GetExplanation())})
+	}
+
+	delivery := stockText(p.GetStock())
+	if p.GetApprovalRequired() {
+		delivery += " (an estimate, confirmed when we approve the order)"
+	} else if p.GetStock().GetEtaBusinessDays() > 0 {
+		delivery += " (an estimate)"
+	}
+	pairs = append(pairs,
+		[2]string{"Delivery", delivery},
+		[2]string{"Payment", paymentText(p)},
+		[2]string{"Agreement", agreementText(p)},
+	)
+	if p.GetApprovalRequired() {
+		pairs = append(pairs, [2]string{"Approval", "we review this order before it is confirmed"})
+	}
+	return output.WritePairs(w, pairs)
+}
+
+// cancelledPrepayment says what a customer who cancels an order gets back of an advance payment
+// already paid. Orders placed under an agreement policy keep it; older ones return it.
+func cancelledPrepayment(agreementPolicyVersion string) string {
+	if agreementPolicyVersion != "" {
+		return "Once paid, it is not refunded if you cancel the order."
+	}
+	return "Once paid, it goes back to your wallet if you cancel the order before it is confirmed."
+}
+
+func sentences(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func renewalText(p *baremetalv1.PreviewBareMetalOrderResponse) string {
+	switch {
+	case p.GetRenewalPolicy() == baremetalv1.RenewalPolicy_RENEWAL_POLICY_RENEW_12_MONTHS:
+		return fmt.Sprintf(", then renews for 12 months unless either side gives %d days' notice", p.GetNoticeDays())
+	case p.GetTermMonths() > 1 && p.GetRenewalPolicy() == baremetalv1.RenewalPolicy_RENEWAL_POLICY_MONTH_TO_MONTH:
+		return ", then continues month to month"
+	default:
+		return ""
+	}
+}
+
+// paymentText is how the order is paid and when what is due in advance is taken.
+func paymentText(p *baremetalv1.PreviewBareMetalOrderResponse) string {
+	when := "when the order is placed"
+	switch {
+	case p.GetAgreementPath() == baremetalv1.AgreementPath_AGREEMENT_PATH_SIGNED:
+		when = "after both sides sign the order form"
+	case p.GetApprovalRequired():
+		when = "once we approve the order"
+	}
+	prepaid := p.GetPrice().GetPrepaymentMinor() > 0
+	if p.GetCollectionMethod() == baremetalv1.CollectionMethod_COLLECTION_METHOD_INVOICE {
+		if !prepaid {
+			return "by invoice"
+		}
+		return "by invoice; the advance payment is invoiced " + when
+	}
+	if !prepaid {
+		return "from the wallet"
+	}
+	text := "from the wallet; the advance payment is taken " + when
+	if short := p.GetWallet().GetPrepaymentShortfallMinor(); short > 0 {
+		text += fmt.Sprintf(". The wallet needs %s more for it", output.Money(short, p.GetPrice().GetCurrency()))
+		if charge := p.GetWallet().GetEstimatedAutoTopUpMinor(); charge > 0 {
+			text += fmt.Sprintf("; automatic top-up will charge your card about %s", output.Money(charge, p.GetPrice().GetCurrency()))
+		}
+	}
+	return text
+}
+
+func agreementText(p *baremetalv1.PreviewBareMetalOrderResponse) string {
+	var out []string
+	if p.GetTermsVersion() != "" {
+		out = append(out, fmt.Sprintf("service terms version %s, %s", p.GetTermsVersion(), p.GetTermsUrl()))
+	}
+	if p.GetAgreementPath() == baremetalv1.AgreementPath_AGREEMENT_PATH_SIGNED {
+		form := "an order form to sign in the web app"
+		if p.GetMsaRequired() {
+			form = "a master agreement, unless one already covers this order, and an order form, both signed in the web app"
+		}
+		out = append(out, form)
+	}
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, "; ")
+}
+
+// --- Placing an order ---------------------------------------------------------------------
+
+type orderFlags struct {
+	orderSelection
+	osImage, hostname, user, userDataFile string
+	sshKeyNames                           []string
+	poNumber, note                        string
+	acceptTerms, idempotencyKey           string
+	yes                                   bool
+	expectMonthly, expectPrepayment       int64
+}
+
+// removedOrderFlags were for leasing one named host, which the API no longer offers. They still
+// parse, so an old command line gets the explanation instead of "unknown flag".
+var removedOrderFlags = []string{"host", "billing-mode", "autorenew", "custom-image-url", "user-data", "label", "annotation"}
+
+const orderedFromCatalog = "bare-metal servers are ordered from the catalog: metalhost baremetal catalog list"
+
+func bmOrderCommand(opts *rootOptions) *cobra.Command {
+	var f orderFlags
+	cmd := &cobra.Command{
+		Use:     "order NAME",
+		Aliases: []string{"create", "lease"},
+		Short:   "Order a server from the catalog (NAME is what the server will be called)",
+		Long: `Order a server from the catalog.
+
+The order takes the advance payment shown and commits your organization to the minimum
+commitment shown. The preview says whether the payment comes back if you cancel. The order
+is previewed first and asks before it is placed. Nothing is ordered
+unless --accept-terms names the current version of the service terms, when there are terms
+to accept.
+
+With --yes, or when no one can answer the question, state the price as well with
+--expect-monthly-minor and --expect-prepayment-minor. The order is refused when the price
+is not exactly that.
+
+If you do not see the order after placing it, run the same command again with the
+--idempotency-key it printed. That shows the order if it was placed and places it if it was
+not; it never orders twice.`,
+		Args: cobra.ExactArgs(1),
+		Example: examples(`
+  metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-2404 \
+      --ssh-key-name organizations/acme/projects/main/ssh-keys/laptop --accept-terms VERSION`),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			for _, name := range removedOrderFlags {
+				if cmd.Flags().Changed(name) {
+					return refuse("--%s is no longer supported; %s", name, orderedFromCatalog)
+				}
+			}
+			return withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+				return placeOrder(cmd, cc, client, args[0], &f)
+			})(cmd, args)
+		},
+	}
+	f.addFlags(cmd)
+	fl := cmd.Flags()
+	fl.StringVar(&f.osImage, "os-image", "", "catalog image id to install, e.g. ubuntu-2404")
+	fl.StringVar(&f.hostname, "hostname", "", "cloud-init hostname")
+	fl.StringVar(&f.user, "user", "", "cloud-init login username")
+	fl.StringSliceVar(&f.sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s) (repeatable)")
+	fl.StringVar(&f.userDataFile, "user-data-file", "", "file with cloud-init user-data for the first boot")
+	fl.StringVar(&f.poNumber, "po-number", "", "purchase order number to print on invoices")
+	fl.StringVar(&f.note, "note", "", "note for us about this order")
+	fl.StringVar(&f.acceptTerms, "accept-terms", "", "version of the service terms you accept, from baremetal preview")
+	fl.Int64Var(&f.expectMonthly, "expect-monthly-minor", 0, "refuse the order unless the monthly total before tax is exactly this many cents")
+	fl.Int64Var(&f.expectPrepayment, "expect-prepayment-minor", 0, "refuse the order unless the advance payment before tax is exactly this many cents")
+	fl.StringVar(&f.idempotencyKey, "idempotency-key", "", "key of an earlier attempt, to finish that one instead of ordering again")
+	fl.BoolVar(&f.yes, "yes", false, "skip the interactive confirmation prompt (needs both --expect flags)")
+	for _, name := range removedOrderFlags {
+		if name == "autorenew" {
+			fl.Bool(name, false, "")
+		} else {
+			fl.StringArray(name, nil, "")
+		}
+		_ = fl.MarkHidden(name)
+	}
+	return cmd
+}
+
+func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient, name string, f *orderFlags) error {
+	project, err := requireProject(cc, "")
+	if err != nil {
+		return err
+	}
+	previewReq, err := f.previewRequest(project)
+	if err != nil {
+		return err
+	}
+	server := &baremetalv1.BareMetalServerConfig{
+		Name: qualifyName(name, serverPrefix), OsImage: f.osImage,
+		Hostname: f.hostname, LinuxUsername: f.user, SshKeyNames: f.sshKeyNames,
+	}
+	if f.userDataFile != "" {
+		script, err := os.ReadFile(f.userDataFile)
+		if err != nil {
+			return err
+		}
+		server.UserData = string(script)
+	}
+	stderr := cmd.ErrOrStderr()
+
+	// An attempt that is being finished may already be an order. Its name is then taken, so a
+	// preview would only say to choose another one, which would order a second server.
+	if f.idempotencyKey != "" {
+		order, line, err := findOrder(cmd, cc, client, project, server.GetName())
+		if err != nil {
+			return err
+		}
+		if order != nil {
+			if f.savedPrice == "" && (line.GetSkuName() != previewReq.GetSkuName() || line.GetTermMonths() != previewReq.GetTermMonths() || line.GetPublicIpv4PrefixLen() != previewReq.GetPublicIpv4PrefixLen()) {
+				return refuse("%s is already ordered as another server: %s for %s with a /%d, in %s. Nothing new was ordered; choose another name for this one",
+					lastSegment(server.GetName()), lastSegment(line.GetSkuName()), termText(line.GetTermMonths()), line.GetPublicIpv4PrefixLen(), order.GetName())
+			}
+			fmt.Fprintf(stderr, "%s is already ordered, so nothing new was ordered. This is its order.\n", lastSegment(server.GetName()))
+			return cc.write(order)
+		}
+	}
+
+	previewReq.Server = server
+	resp, err := client.PreviewBareMetalOrder(cmd.Context(), connect.NewRequest(previewReq))
+	if err != nil {
+		return err
+	}
+	preview, price := resp.Msg, resp.Msg.GetPrice()
+	if err := writeOrderSummary(stderr, preview); err != nil {
+		return err
+	}
+	fmt.Fprintln(stderr)
+	if problems := orderProblems(cmd, preview, f); len(problems) > 0 {
+		return refuse("nothing was ordered:\n%s", bullets(problems))
+	}
+	if err := confirm(cmd, f.yes, orderQuestion(server.GetName(), preview)); err != nil {
+		return err
+	}
+
+	key := f.idempotencyKey
+	if key == "" {
+		key = newRequestID()
+	}
+	// Said before the request leaves: a process killed while it waits says nothing more.
+	fmt.Fprintf(stderr, "Placing the order. If you do not see it below, run the same command again with\n  --idempotency-key %s\nIt will not order twice.\n\n", key)
+	placed, err := client.PlaceBareMetalOrder(cmd.Context(), connect.NewRequest(&baremetalv1.PlaceBareMetalOrderRequest{
+		ProjectName: previewReq.GetProjectName(), SkuName: previewReq.GetSkuName(), TermMonths: previewReq.GetTermMonths(),
+		PublicIpv4PrefixLen: previewReq.GetPublicIpv4PrefixLen(), BuildSelections: previewReq.GetBuildSelections(),
+		BuildQuoteName: previewReq.GetBuildQuoteName(),
+		Server:         server, PoNumber: f.poNumber, CustomerNote: f.note,
+		// What was shown and confirmed: the server refuses the order when any of it changed.
+		AcceptedTermsVersion: preview.GetTermsVersion(), ExpectedStockState: preview.GetStock().GetState(),
+		ExpectedEtaBusinessDays: preview.GetStock().GetEtaBusinessDays(), ExpectedMonthlyTotalMinor: price.GetMonthlyTotalMinor(),
+		ExpectedPrepaymentMinor: price.GetPrepaymentMinor(), ExpectedPriceListNumber: preview.GetPriceListNumber(),
+		CollectionMethod: preview.GetCollectionMethod(), IdempotencyKey: key,
+	}))
+	if err != nil {
+		return placeFailure(err, key)
+	}
+	order := placed.Msg.GetOrder()
+	if err := cc.write(order); err != nil {
+		return err
+	}
+	switch order.GetState() {
+	case baremetalv1.OrderState_ORDER_STATE_DECLINED, baremetalv1.OrderState_ORDER_STATE_CANCELLED, baremetalv1.OrderState_ORDER_STATE_EXPIRED:
+		return refuse("the order with this idempotency key is %s, so no server is coming. To order again, leave out --idempotency-key",
+			strings.ToLower(output.EnumName(order.GetState())))
+	}
+	return nil
+}
+
+// findOrder returns the organization's order for a server name, and the order's line for it. A name
+// belongs to one order until that server's line has ended or was cancelled.
+func findOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient, project, server string) (*baremetalv1.BareMetalOrder, *baremetalv1.BareMetalOrderLine, error) {
+	org, err := projectOrganization(cmd, cc, project)
+	if err != nil {
+		return nil, nil, err
+	}
+	req := &baremetalv1.ListBareMetalOrdersRequest{OrganizationName: org, PageSize: 100}
+	for {
+		resp, err := client.ListBareMetalOrders(cmd.Context(), connect.NewRequest(req))
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, order := range resp.Msg.GetOrders() {
+			for _, line := range order.GetLines() {
+				if line.GetServer().GetName() != server {
+					continue
+				}
+				switch line.GetState() {
+				case baremetalv1.OrderLineState_ORDER_LINE_STATE_ENDED, baremetalv1.OrderLineState_ORDER_LINE_STATE_CANCELLED:
+				default:
+					return order, line, nil
+				}
+			}
+		}
+		req.PageToken = resp.Msg.GetNextPageToken()
+		if req.PageToken == "" {
+			return nil, nil, nil
+		}
+	}
+}
+
+// orderProblems is everything that stops the previewed order from being placed as asked, together,
+// so one run tells a script all it lacks.
+func orderProblems(cmd *cobra.Command, preview *baremetalv1.PreviewBareMetalOrderResponse, f *orderFlags) []string {
+	out := blockerTexts(preview.GetBlockers())
+	if v := preview.GetTermsVersion(); v != "" && f.acceptTerms != v {
+		if f.acceptTerms == "" {
+			out = append(out, fmt.Sprintf("Read the service terms at %s. To accept them, add --accept-terms %s", preview.GetTermsUrl(), v))
+		} else {
+			out = append(out, fmt.Sprintf("The current service terms are version %s, not %s. Read them at %s. To accept them, use --accept-terms %s", v, f.acceptTerms, preview.GetTermsUrl(), v))
+		}
+	}
+	price := preview.GetPrice()
+	unattended := f.yes || !stdinIsTerminal(cmd)
+	for _, stated := range []struct {
+		flag, what   string
+		value, price int64
+	}{
+		{"expect-monthly-minor", "monthly total", f.expectMonthly, price.GetMonthlyTotalMinor()},
+		{"expect-prepayment-minor", "advance payment", f.expectPrepayment, price.GetPrepaymentMinor()},
+	} {
+		amount := output.Money(stated.price, price.GetCurrency())
+		switch given := cmd.Flags().Changed(stated.flag); {
+		case given && stated.value != stated.price:
+			out = append(out, fmt.Sprintf("The %s is %s, not the %s stated with --%s", stated.what, amount, output.Money(stated.value, price.GetCurrency()), stated.flag))
+		case !given && unattended:
+			out = append(out, fmt.Sprintf("State the price to order without being asked: the %s is %s, so add --%s %d", stated.what, amount, stated.flag, stated.price))
+		}
+	}
+	return out
+}
+
+func orderQuestion(server string, p *baremetalv1.PreviewBareMetalOrderResponse) string {
+	price := p.GetPrice()
+	money := func(minor int64) string { return output.Money(minor, price.GetCurrency()) }
+	text := fmt.Sprintf("Order %s for %s a month, with %s paid in advance", lastSegment(server), money(price.GetMonthlyTotalMinor()), money(price.GetPrepaymentMinor()))
+	if mc := price.GetMinimumCommitment(); mc != nil {
+		text += fmt.Sprintf(" and a minimum commitment of %s", money(mc.GetTotalMinor()))
+	}
+	return text + ", all before tax?"
+}
+
+// placeFailure tells a refusal, after which nothing was ordered, from an answer that never came.
+func placeFailure(err error, key string) error {
+	if outcomeUnknown(err) {
+		return &exitError{code: exitUnavailable, cause: err, message: fmt.Sprintf(
+			"we do not know whether the order was placed (%s).\nRun the same command again with --idempotency-key %s; it will not order twice.", errorText(err), key)}
+	}
+	if info, _ := errorInfoOf(err); info.Reason == "CONFLICT" {
+		return &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: fmt.Sprintf(
+			"%s (CONFLICT)\nSee what was ordered with `metalhost baremetal orders list`. To place a new order, leave out --idempotency-key.", errorText(err))}
+	}
+	return err
+}
+
+// errorText is an API error's message without its code.
+func errorText(err error) string {
+	var ce *connect.Error
+	if errors.As(err, &ce) {
+		return ce.Message()
+	}
+	return err.Error()
+}
+
+// --- Orders -------------------------------------------------------------------------------
+
+func bmOrdersCommand(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "orders", Short: "Follow, pay and cancel your server orders"}
+
+	var pages pageFlags
+	var open bool
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List the organization's server orders (--project narrows it to one project)",
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			req := &baremetalv1.ListBareMetalOrdersRequest{OpenOnly: open, ProjectName: opts.project, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}
+			var err error
+			if opts.project != "" {
+				req.OrganizationName, err = projectOrganization(cmd, cc, opts.project)
+			} else {
+				req.OrganizationName, err = requireOrgName(cc)
+			}
+			if err != nil {
+				return err
+			}
+			page, err := invokeList(cmd, client.ListBareMetalOrders, req, pages.all)
+			if err != nil {
+				return err
+			}
+			var rows [][]string
+			for _, o := range page.(*baremetalv1.ListBareMetalOrdersResponse).GetOrders() {
+				rows = append(rows, []string{
+					orderServers(o), o.GetReference(), lastSegment(o.GetName()), output.EnumName(o.GetState()), nextStep(o),
+					output.Money(o.GetMonthlyTotalMinor(), o.GetCurrency()), output.Money(o.GetPrepaymentTotalMinor(), o.GetCurrency()), output.Age(o.GetPlacedAtUnix()),
+				})
+			}
+			return cc.writeRows(page, []string{"SERVER", "REFERENCE", "ORDER", "STATE", "NEXT", "MONTHLY", "PREPAID", "AGE"}, rows)
+		}),
+	}
+	addPageFlags(list, &pages)
+	list.Flags().BoolVar(&open, "open", false, "only orders that are not finished")
+
+	get := &cobra.Command{
+		Use:   "get ORDER",
+		Short: "Show an order: its state, steps and what happens next",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			resp, err := invoke(cmd, client.GetBareMetalOrder, &baremetalv1.GetBareMetalOrderRequest{Name: qualifyName(args[0], orderPrefix)})
+			if err != nil {
+				return err
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+
+	var yes bool
+	cancel := &cobra.Command{
+		Use:   "cancel ORDER",
+		Short: "Cancel an order that is not confirmed yet",
+		Long: `Cancel an order that is not confirmed yet.
+
+What happens to an advance payment that was already paid is shown before the order is
+cancelled. For most orders it is not refunded.`,
+		Args: cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			name := qualifyName(args[0], orderPrefix)
+			got, err := client.GetBareMetalOrder(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalOrderRequest{Name: name}))
+			if err != nil {
+				return err
+			}
+			order := got.Msg.GetOrder()
+			if amount := order.GetPrepaymentTotalMinor(); amount > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "The advance payment of this order is %s before tax. %s\n",
+					output.Money(amount, order.GetCurrency()), cancelledPrepayment(order.GetAgreementPolicyVersion()))
+			}
+			if err := confirm(cmd, yes, fmt.Sprintf("Cancel order %s for %s?", order.GetReference(), orderServers(order))); err != nil {
+				return err
+			}
+			resp, err := invoke(cmd, client.CancelBareMetalOrder, &baremetalv1.CancelBareMetalOrderRequest{
+				Name: name, ExpectedVersion: order.GetVersion(), IdempotencyKey: newRequestID(),
+			})
+			if err != nil {
+				return unknownOr(err, "the order was cancelled", "metalhost baremetal orders get "+lastSegment(name))
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+	cancel.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
+
+	pay := &cobra.Command{
+		Use:   "pay ORDER",
+		Short: "Try an order's advance payment again now, after adding funds",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			name := qualifyName(args[0], orderPrefix)
+			resp, err := invoke(cmd, client.RetryBareMetalOrderPayment, &baremetalv1.RetryBareMetalOrderPaymentRequest{Name: name})
+			if err != nil {
+				return unknownOr(err, "the payment went through", "metalhost baremetal orders get "+lastSegment(name))
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+
+	cmd.AddCommand(list, get, cancel, pay)
+	return cmd
+}
+
+// unknownOr is err, or when the change may have been made anyway, where to look before trying again.
+func unknownOr(err error, change, check string) error {
+	if !outcomeUnknown(err) {
+		return err
+	}
+	return &exitError{code: exitUnavailable, cause: err, message: fmt.Sprintf(
+		"we do not know whether %s (%s).\nCheck with `%s` before you try again.", change, errorText(err), check)}
+}
+
+// orderServers names the servers of an order by what the customer called them.
+func orderServers(o *baremetalv1.BareMetalOrder) string {
+	var names []string
+	for _, l := range o.GetLines() {
+		name := l.GetServer().GetName()
+		if name == "" {
+			name = l.GetLeaseName()
+		}
+		if name != "" {
+			names = append(names, lastSegment(name))
+		}
+	}
+	if len(names) == 0 {
+		return "-"
+	}
+	if len(names) > 3 {
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:3], ", "), len(names)-3)
+	}
+	return strings.Join(names, ", ")
+}
+
+// nextStep is what an order waits for, or "-".
+func nextStep(o *baremetalv1.BareMetalOrder) string {
+	switch o.GetNextAction() {
+	case baremetalv1.OrderNextAction_ORDER_NEXT_ACTION_UNSPECIFIED, baremetalv1.OrderNextAction_ORDER_NEXT_ACTION_NONE:
+		return "-"
+	}
+	step := strings.ToLower(strings.ReplaceAll(output.EnumName(o.GetNextAction()), "_", " "))
+	if o.GetNextActor() == baremetalv1.OrderNextActor_ORDER_NEXT_ACTOR_CUSTOMER {
+		return "you: " + step
+	}
+	return step
+}
+
+// --- Quotes and saved prices --------------------------------------------------------------
+
+func bmQuotesCommand(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "quotes", Short: "Quotes we sent you (accept them in the web app)"}
+
+	var pages pageFlags
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List the organization's quotes",
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			org, err := requireOrgName(cc)
+			if err != nil {
+				return err
+			}
+			return doList(cmd, cc, client.ListBareMetalQuotes, &baremetalv1.ListBareMetalQuotesRequest{
+				OrganizationName: org, PageSize: effectivePageSize(pages), PageToken: pages.pageToken,
+			}, pages.all)
+		}),
+	}
+	addPageFlags(list, &pages)
+
+	get := &cobra.Command{
+		Use:   "get QUOTE",
+		Short: "Show a quote and where to accept it",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			resp, err := client.GetBareMetalQuote(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalQuoteRequest{Name: qualifyName(args[0], quotePrefix)}))
+			if err != nil {
+				return err
+			}
+			quote := resp.Msg.GetQuote()
+			if err := cc.write(quote); err != nil {
+				return err
+			}
+			if page := acceptPage(cc.profile.Endpoint, quote); page != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "\nAccept it at %s\n", page)
+			}
+			return nil
+		}),
+	}
+	cmd.AddCommand(list, get)
+	return cmd
+}
+
+// acceptPage is the web page where a quote is accepted, or "" when it cannot be accepted now or the
+// web app's address is not known.
+func acceptPage(endpoint string, quote *baremetalv1.BareMetalQuote) string {
+	app, err := webApp(endpoint)
+	if err != nil || quote.GetState() != baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT {
+		return ""
+	}
+	return fmt.Sprintf("%s/o/%s/orders/quotes/%s", app, lastSegment(quote.GetOrganizationName()), lastSegment(quote.GetName()))
+}
+
+func bmSavedPricesCommand(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "saved-prices", Short: "Servers you configured and saved at a held price"}
+
+	var pages pageFlags
+	var closed bool
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List the organization's saved prices that can still be ordered",
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			org, err := requireOrgName(cc)
+			if err != nil {
+				return err
+			}
+			return doList(cmd, cc, client.ListBareMetalBuildQuotes, &baremetalv1.ListBareMetalBuildQuotesRequest{
+				OrganizationName: org, IncludeClosed: closed, PageSize: effectivePageSize(pages), PageToken: pages.pageToken,
+			}, pages.all)
+		}),
+	}
+	addPageFlags(list, &pages)
+	list.Flags().BoolVar(&closed, "include-closed", false, "also those that expired or were ordered")
+
+	get := &cobra.Command{
+		Use:   "get SAVED-PRICE",
+		Short: "Show a saved price: the parts, what it costs and until when it holds",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			resp, err := invoke(cmd, client.GetBareMetalBuildQuote, &baremetalv1.GetBareMetalBuildQuoteRequest{Name: qualifyName(args[0], savedPricePrefix)})
+			if err != nil {
+				return err
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+
+	var yes bool
+	remove := &cobra.Command{
+		Use:   "delete SAVED-PRICE",
+		Short: "Delete a saved price that was not ordered",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			name := qualifyName(args[0], savedPricePrefix)
+			if err := confirmDestructive(cmd, yes, "Delete saved price", name); err != nil {
+				return err
+			}
+			if _, err := invoke(cmd, client.DeleteBareMetalBuildQuote, &baremetalv1.DeleteBareMetalBuildQuoteRequest{Name: name}); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Deleted %s\n", name)
+			return nil
+		}),
+	}
+	remove.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
+	cmd.AddCommand(list, get, remove)
+	return cmd
+}

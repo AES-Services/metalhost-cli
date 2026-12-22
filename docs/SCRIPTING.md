@@ -76,6 +76,34 @@ Branch on the exit code (above) or the reason (`aes.errors.v1.ErrorReason` value
 
 Mutations that take a request ID (`network create`, `firewall create|delete`, and every `--file` request) generate one when you omit it and print it on stderr. Retry an uncertain mutation with that same ID; a new ID performs the action again.
 
+## Order a server
+
+An order takes money and commits your organization to a contract, so a script has to state the terms version and the price it accepts:
+
+```sh
+project=PROJECT sku=SKU term=12
+preview="$(metalhost baremetal preview --project "$project" --sku "$sku" --term "$term" -o json)"
+echo "$preview" | jq '{blockers, termsVersion, termsUrl, price}'
+
+key="$(uuidgen)"
+metalhost baremetal order web-1 --project "$project" --sku "$sku" --term "$term" \
+  --os-image ubuntu-2404 --ssh-key-name SSH_KEY \
+  --accept-terms TERMS_VERSION \
+  --expect-monthly-minor MONTHLY_CENTS --expect-prepayment-minor PREPAYMENT_CENTS \
+  --idempotency-key "$key" --yes -o json
+```
+
+Write the terms version and both prices into the script after you have read them; do not copy them from the preview it has just made. Amounts are cents before tax. Without `--yes` and both prices the order is refused when there is no terminal to ask at.
+
+- Exit 2: refused, and nothing was ordered. Everything that stops the order is on stderr.
+- Exit 6: the server's answer did not arrive, and the order may exist. Run the same command with the same key. It shows the order if there is one and places it if there is not.
+
+Keep the key until the command succeeds. The CLI never sends an order twice by itself.
+
+`baremetal contract end NAME --yes` is refused while ending leaves an amount owed, unless `--acknowledge-amount-minor` states exactly that amount.
+
+## Prompts and timeouts
+
 Global `--wait` timeout is an error. Destructive commands may prompt; pass the leaf command's `--yes` flag when available.
 
 ## Declarative pipelines

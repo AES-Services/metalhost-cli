@@ -42,7 +42,12 @@ Not every verb is available for every kind. For example, `network` is list-only 
 - `security-group`: `list`, `get`, `create`, `update`, `delete`, `add-vm`, `remove-vm`.
 - `vm network`: `interfaces`, `internet-policy get|set`, `alias add|remove`, `public-ipv4 get|add|remove|update`, `set-default-public-ip`.
 - `firewall`: firewall rules, including deny rules, priorities and port forwarding (`--forward-public-ip`, `--port PUBLIC:VM/tcp`).
-- `baremetal`: offers, inventory, quote, order, lifecycle, power, reinstall, rescue, boot device, console, and ISO/virtual-media operations.
+- `baremetal`: servers you order from the catalog.
+  - Buying: `catalog list|get|parts`, `preview`, `order`, `orders list|get|cancel|pay`, `quotes list|get`, `saved-prices list|get|delete`. Quotes are accepted in the web app.
+  - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. For servers without a contract: `autorenew-off`, `renew`, `release`.
+  - Operating: `list`, `get`, `power`, `reinstall`, `console`, and `inventory` (the published fleet).
+  - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog.
+  - `offers`, `quote` and `order --host` leased one named host. They are no longer available and exit with status 2.
 - `wallet`: accounts, wallets, top-ups, payments, invoices, and usage.
 - `quota`: current project quotas, `request` an increase, and list your `requests`.
 - `audit`: event search.

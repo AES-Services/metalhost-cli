@@ -6,6 +6,7 @@ import (
 	catalogv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1/catalogv1connect"
 	computev1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1/computev1connect"
 	healthv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/health/v1/healthv1connect"
+	invoicingv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1/invoicingv1connect"
 	networkv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1/networkv1connect"
 	opsv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1/opsv1connect"
 	projectv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1/projectv1connect"
@@ -110,6 +111,46 @@ func (c *commandContext) bareMetalClient() (baremetalv1connect.BareMetalServiceC
 		return nil, err
 	}
 	return baremetalv1connect.NewBareMetalServiceClient(cfg.Client(), cfg.BaseURL()), nil
+}
+
+func (c *commandContext) bareMetalCatalogClient() (baremetalv1connect.BareMetalCatalogServiceClient, error) {
+	cfg, err := c.sdkConfig()
+	if err != nil {
+		return nil, err
+	}
+	return baremetalv1connect.NewBareMetalCatalogServiceClient(cfg.Client(), cfg.BaseURL()), nil
+}
+
+func (c *commandContext) bareMetalOrderClient() (baremetalv1connect.BareMetalOrderServiceClient, error) {
+	cfg, err := c.sdkConfig()
+	if err != nil {
+		return nil, err
+	}
+	return baremetalv1connect.NewBareMetalOrderServiceClient(cfg.Client(), cfg.BaseURL()), nil
+}
+
+func (c *commandContext) bareMetalContractClient() (baremetalv1connect.BareMetalContractServiceClient, error) {
+	cfg, err := c.sdkConfig()
+	if err != nil {
+		return nil, err
+	}
+	return baremetalv1connect.NewBareMetalContractServiceClient(cfg.Client(), cfg.BaseURL()), nil
+}
+
+func (c *commandContext) bareMetalHandoverClient() (baremetalv1connect.BareMetalHandoverServiceClient, error) {
+	cfg, err := c.sdkConfig()
+	if err != nil {
+		return nil, err
+	}
+	return baremetalv1connect.NewBareMetalHandoverServiceClient(cfg.Client(), cfg.BaseURL()), nil
+}
+
+func (c *commandContext) invoicingClient() (invoicingv1connect.InvoicingServiceClient, error) {
+	cfg, err := c.sdkConfig()
+	if err != nil {
+		return nil, err
+	}
+	return invoicingv1connect.NewInvoicingServiceClient(cfg.Client(), cfg.BaseURL()), nil
 }
 
 func (c *commandContext) webhooksClient() (webhooksv1connect.WebhooksServiceClient, error) {

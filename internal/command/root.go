@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -35,6 +36,8 @@ type rootOptions struct {
 	use         string
 	short       string
 	userAgent   string
+	// stdout is where results go: the root command's output, so SetOut applies to every command.
+	stdout func() io.Writer
 }
 
 type commandContext struct {
@@ -68,6 +71,7 @@ func NewRootCommandWithOptions(commandOpts RootCommandOptions) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	opts.stdout = cmd.OutOrStdout
 	cmd.PersistentFlags().StringVar(&opts.configPath, "config", "", "config file path")
 	cmd.PersistentFlags().StringVar(&opts.profile, "profile", "", "profile name")
 	cmd.PersistentFlags().StringVar(&opts.endpoint, "endpoint", "", "Metalhost API endpoint")
@@ -96,6 +100,7 @@ func AttachCustomerCommands(cmd *cobra.Command, commandOpts RootCommandOptions) 
 		use:       defaultString(commandOpts.Use, "metalhost"),
 		short:     defaultString(commandOpts.Short, "Metalhost public CLI"),
 		userAgent: defaultString(commandOpts.UserAgent, "metalhost-cli"),
+		stdout:    cmd.OutOrStdout,
 	}
 
 	prev := cmd.PersistentPreRunE
@@ -249,7 +254,22 @@ func (c *commandContext) write(value any) error {
 			value = final
 		}
 	}
-	return output.Write(os.Stdout, c.profile.Format, value)
+	return output.Write(c.root.stdout(), c.profile.Format, value)
+}
+
+// tableFormat reports whether results are shown to a person rather than read by a script.
+func (c *commandContext) tableFormat() bool {
+	f := strings.ToLower(strings.TrimSpace(c.profile.Format))
+	return f == "" || f == "table"
+}
+
+// writeRows prints a page of results as the given table; every other format, and an empty page,
+// is written as the response itself.
+func (c *commandContext) writeRows(page proto.Message, headers []string, rows [][]string) error {
+	if !c.tableFormat() || len(rows) == 0 {
+		return c.write(page)
+	}
+	return output.WriteRows(c.root.stdout(), headers, rows, nextPageToken(page))
 }
 
 func (o *rootOptions) userAgentString() string {

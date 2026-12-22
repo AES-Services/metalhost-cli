@@ -166,6 +166,20 @@ The root command includes `init`, `auth`, `profile`, `get`, `describe`, `delete`
 
 Use `metalhost COMMAND --help` for command-local flags and actions.
 
+## Order a bare-metal server
+
+```sh
+metalhost baremetal catalog list
+metalhost baremetal preview --sku SKU --term 12
+metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-2404 \
+  --ssh-key-name SSH_KEY --accept-terms VERSION
+metalhost baremetal orders list --open
+```
+
+`preview` shows the price, what is paid in advance, the minimum commitment, the delivery estimate, the version of the service terms, and anything that stops the order. `order` shows the same and asks before it places the order. An order takes the advance payment, which is not refunded if you cancel the order, and commits your organization to the contract term.
+
+`baremetal contract end NAME` ends a server's contract; it shows the date and what is owed first. To order from a script, see [Scripting](docs/SCRIPTING.md#order-a-server).
+
 ## Shell completion
 
 Generate completion for Bash, Zsh, Fish, or PowerShell:

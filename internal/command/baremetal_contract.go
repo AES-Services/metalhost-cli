@@ -1,0 +1,396 @@
+package command
+
+import (
+	"fmt"
+	"strings"
+
+	"connectrpc.com/connect"
+	"github.com/spf13/cobra"
+
+	"github.com/AES-Services/metalhost-cli/internal/output"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
+	baremetalv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1/baremetalv1connect"
+	invoicingv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1"
+	invoicingv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1/invoicingv1connect"
+)
+
+// The contract a server ordered from the catalog runs under, its handover, and its invoices.
+
+const (
+	contractPrefix = "bare-metal-commitments/"
+	invoicePrefix  = "invoices/"
+)
+
+type contractClient = baremetalv1connect.BareMetalContractServiceClient
+
+// contractOf reads a contract by its server (NAME or bare-metal-instances/NAME) or by its own name.
+func contractOf(cmd *cobra.Command, client contractClient, arg string) (*baremetalv1.BareMetalCommitment, error) {
+	req := &baremetalv1.GetBareMetalCommitmentRequest{}
+	if name := qualifyName(arg, serverPrefix); strings.HasPrefix(name, contractPrefix) {
+		req.Target = &baremetalv1.GetBareMetalCommitmentRequest_Name{Name: name}
+	} else {
+		req.Target = &baremetalv1.GetBareMetalCommitmentRequest_LeaseName{LeaseName: name}
+	}
+	resp, err := client.GetBareMetalCommitment(cmd.Context(), connect.NewRequest(req))
+	if err != nil {
+		return nil, err
+	}
+	return resp.Msg.GetCommitment(), nil
+}
+
+func bmContractCommand(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "contract", Aliases: []string{"contracts"}, Short: "See and end the contracts of your servers"}
+
+	var pages pageFlags
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List the organization's server contracts",
+		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client contractClient) error {
+			org, err := requireOrgName(cc)
+			if err != nil {
+				return err
+			}
+			return doList(cmd, cc, client.ListBareMetalCommitments, &baremetalv1.ListBareMetalCommitmentsRequest{
+				OrganizationName: org, PageSize: effectivePageSize(pages), PageToken: pages.pageToken,
+			}, pages.all)
+		}),
+	}
+	addPageFlags(list, &pages)
+
+	get := &cobra.Command{
+		Use:   "get SERVER",
+		Short: "Show a server's contract: term, price, renewal and what is still owed",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, args []string, cc *commandContext, client contractClient) error {
+			contract, err := contractOf(cmd, client, args[0])
+			if err != nil {
+				return err
+			}
+			return cc.write(contract)
+		}),
+	}
+
+	var schedulePages pageFlags
+	schedule := &cobra.Command{
+		Use:   "schedule SERVER",
+		Short: "List a contract's past and coming charges",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, args []string, cc *commandContext, client contractClient) error {
+			contract, err := contractOf(cmd, client, args[0])
+			if err != nil {
+				return err
+			}
+			return doList(cmd, cc, client.ListBareMetalScheduleLines, &baremetalv1.ListBareMetalScheduleLinesRequest{
+				CommitmentName: contract.GetName(), PageSize: effectivePageSize(schedulePages), PageToken: schedulePages.pageToken,
+			}, schedulePages.all)
+		}),
+	}
+	addPageFlags(schedule, &schedulePages)
+
+	keep := &cobra.Command{
+		Use:   "keep SERVER",
+		Short: "Take back an end that has not happened yet: the server and its charges continue",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, args []string, cc *commandContext, client contractClient) error {
+			contract, err := contractOf(cmd, client, args[0])
+			if err != nil {
+				return err
+			}
+			resp, err := invoke(cmd, client.CancelEndBareMetalService, &baremetalv1.CancelEndBareMetalServiceRequest{
+				CommitmentName: contract.GetName(), ExpectedVersion: contract.GetVersion(),
+			})
+			if err != nil {
+				return unknownOr(err, "the end was taken back", "metalhost baremetal contract get "+args[0])
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+
+	cmd.AddCommand(list, get, schedule, bmContractEndCommand(opts), keep)
+	return cmd
+}
+
+func bmContractEndCommand(opts *rootOptions) *cobra.Command {
+	var now, yes bool
+	var acknowledged int64
+	cmd := &cobra.Command{
+		Use:   "end SERVER",
+		Short: "End a server's contract at the earliest date with no extra charge, or now",
+		Long: `End a server's contract.
+
+By default the service ends at the earliest date that costs nothing extra, and the server is
+yours until then. With --now it ends at once: the server is powered off and disconnected, and
+what remains of the contract may still be owed.
+
+The date, what is owed and what happens to the data are shown before anything is ended. When
+an amount is owed, it takes your answer to the question, or --acknowledge-amount-minor with
+exactly that amount.`,
+		Args: cobra.ExactArgs(1),
+		Example: examples(`
+  metalhost baremetal contract end web-1
+  metalhost baremetal contract end web-1 --now`),
+		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, args []string, cc *commandContext, client contractClient) error {
+			contract, err := contractOf(cmd, client, args[0])
+			if err != nil {
+				return err
+			}
+			timing := baremetalv1.EndTiming_END_TIMING_EARLIEST_WITHOUT_EXTRA_CHARGE
+			if now {
+				timing = baremetalv1.EndTiming_END_TIMING_NOW
+			}
+			preview, err := client.PreviewEndBareMetalService(cmd.Context(), connect.NewRequest(&baremetalv1.PreviewEndBareMetalServiceRequest{
+				CommitmentName: contract.GetName(), Timing: timing,
+			}))
+			if err != nil {
+				return err
+			}
+			p := preview.Msg
+			owed := output.Money(p.GetAmountOwedMinor(), p.GetCurrency())
+			server := lastSegment(contract.GetLeaseName())
+			if err := output.WritePairs(cmd.ErrOrStderr(), endSummary(server, now, p)); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.ErrOrStderr())
+
+			stated := cmd.Flags().Changed("acknowledge-amount-minor")
+			switch {
+			case stated && acknowledged != p.GetAmountOwedMinor():
+				return refuse("nothing was ended: the amount owed is %s, not the %s stated with --acknowledge-amount-minor", owed, output.Money(acknowledged, p.GetCurrency()))
+			case !stated && p.GetAmountOwedMinor() > 0 && (yes || !stdinIsTerminal(cmd)):
+				return refuse("nothing was ended: ending %s now leaves %s owed before tax. To end it without being asked, add --acknowledge-amount-minor %d", server, owed, p.GetAmountOwedMinor())
+			}
+			question := fmt.Sprintf("End the service for %s on %s?", server, p.GetEffectiveDate())
+			switch {
+			case now && p.GetAmountOwedMinor() > 0:
+				question = fmt.Sprintf("End the service for %s now and owe %s before tax?", server, owed)
+			case now:
+				question = fmt.Sprintf("End the service for %s now?", server)
+			}
+			if err := confirm(cmd, yes, question); err != nil {
+				return err
+			}
+
+			resp, err := invoke(cmd, client.EndBareMetalService, &baremetalv1.EndBareMetalServiceRequest{
+				CommitmentName: contract.GetName(), Timing: timing, ExpectedVersion: p.GetVersion(),
+				AcknowledgedAmountMinor: p.GetAmountOwedMinor(), IdempotencyKey: newRequestID(),
+			})
+			if err != nil {
+				return unknownOr(err, "the service was ended", "metalhost baremetal contract get "+server)
+			}
+			return cc.write(resp)
+		}),
+	}
+	cmd.Flags().BoolVar(&now, "now", false, "end at once: the server is powered off, and what remains of the contract may be owed")
+	cmd.Flags().Int64Var(&acknowledged, "acknowledge-amount-minor", 0, "amount in cents you accept to owe; refused unless it is exactly what ending costs")
+	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
+	return cmd
+}
+
+func endSummary(server string, now bool, p *baremetalv1.PreviewEndBareMetalServiceResponse) [][2]string {
+	money := func(minor int64) string { return output.Money(minor, p.GetCurrency()) }
+	ends := p.GetEffectiveDate() + " at 00:00 UTC"
+	if now {
+		ends = "as soon as you confirm"
+	}
+	owed := "nothing extra"
+	if p.GetAmountOwedMinor() > 0 {
+		owed = money(p.GetAmountOwedMinor()) + " before tax"
+	}
+	pairs := [][2]string{{"Server", server}, {"Service ends", ends}, {"You owe", owed}}
+	if v := p.GetPrepaymentAppliedMinor(); v > 0 {
+		pairs = append(pairs, [2]string{"Advance payment used", money(v)})
+	}
+	if v := p.GetPrepaymentRefundMinor(); v > 0 {
+		pairs = append(pairs, [2]string{"Refunded to you", money(v)})
+	}
+	if v := p.GetNoticeDeadlineDate(); v != "" {
+		pairs = append(pairs, [2]string{"Last day to give notice", v})
+	}
+	if v := p.GetDataStatement(); v != "" {
+		pairs = append(pairs, [2]string{"Your data", v})
+	}
+	return pairs
+}
+
+func bmAutorenewOffCommand(opts *rootOptions) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "autorenew-off SERVER",
+		Short: "Turn off automatic renewal of a prepaid server without a contract",
+		Long: `Turn off automatic renewal of a prepaid server without a contract. It cannot be turned back
+on. When the prepaid term ends, the server is billed by the hour until you release it with
+"metalhost baremetal release NAME".`,
+		Args: cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, args []string, cc *commandContext, client contractClient) error {
+			name := qualifyName(args[0], serverPrefix)
+			if err := confirm(cmd, yes, fmt.Sprintf("Turn off automatic renewal of %s? It cannot be turned back on, and the server is billed by the hour once its prepaid term ends.", lastSegment(name))); err != nil {
+				return err
+			}
+			resp, err := client.SetBareMetalAutorenew(cmd.Context(), connect.NewRequest(&baremetalv1.SetBareMetalAutorenewRequest{LeaseName: name}))
+			if err != nil {
+				return err
+			}
+			if !cc.tableFormat() {
+				return cc.write(resp.Msg)
+			}
+			text := fmt.Sprintf("Automatic renewal of %s is off.", lastSegment(name))
+			if resp.Msg.GetNextTermAlreadyCharged() {
+				text += " The next term was already charged and is included in the date below."
+			}
+			text += fmt.Sprintf("\nIt stays prepaid until %s. From then on it is billed by the hour until you release it.", resp.Msg.GetTermEndDate())
+			fmt.Fprintln(cmd.OutOrStdout(), text)
+			return nil
+		}),
+	}
+	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
+	return cmd
+}
+
+// --- Handover -----------------------------------------------------------------------------
+
+type handoverClient = baremetalv1connect.BareMetalHandoverServiceClient
+
+func bmHandoverCommand(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "handover", Short: "Check, accept or report a problem with a server we handed over"}
+
+	get := &cobra.Command{
+		Use:   "get SERVER",
+		Short: "Show a server's test results, and until when you can accept it or report a problem",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalHandoverClient, func(cmd *cobra.Command, args []string, cc *commandContext, client handoverClient) error {
+			resp, err := invoke(cmd, client.GetBareMetalHandover, &baremetalv1.GetBareMetalHandoverRequest{LeaseName: qualifyName(args[0], serverPrefix)})
+			if err != nil {
+				return err
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+
+	var yes bool
+	accept := &cobra.Command{
+		Use:   "accept SERVER",
+		Short: "Accept a server ordered with a signed order form (its contract term and billing start)",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).bareMetalHandoverClient, func(cmd *cobra.Command, args []string, cc *commandContext, client handoverClient) error {
+			name := qualifyName(args[0], serverPrefix)
+			got, err := client.GetBareMetalHandover(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalHandoverRequest{LeaseName: name}))
+			if err != nil {
+				return err
+			}
+			handover := got.Msg.GetHandover()
+			if handover.GetAcceptedAtUnix() > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s was already accepted.\n", lastSegment(name))
+				return cc.write(handover)
+			}
+			if !handover.GetCanAccept() {
+				return refuse("%s cannot be accepted now: it is not ready yet, or its contract starts by itself. See `metalhost baremetal handover get %s`", lastSegment(name), lastSegment(name))
+			}
+			if err := confirm(cmd, yes, fmt.Sprintf("Accept %s? Its contract term and billing start today.", lastSegment(name))); err != nil {
+				return err
+			}
+			resp, err := invoke(cmd, client.AcceptBareMetalServer, &baremetalv1.AcceptBareMetalServerRequest{
+				LeaseName: name, ExpectedReadyNoticeCount: handover.GetReadyNoticeCount(),
+			})
+			if err != nil {
+				return unknownOr(err, "the server was accepted", "metalhost baremetal handover get "+lastSegment(name))
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+	accept.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
+
+	var category, description string
+	report := &cobra.Command{
+		Use:   "report SERVER",
+		Short: "Report that a server is not as ordered",
+		Args:  cobra.ExactArgs(1),
+		Example: examples(`
+  metalhost baremetal handover report web-1 --category not-reachable --description "No answer on SSH since it was handed over"`),
+		RunE: withClient(opts, (*commandContext).bareMetalHandoverClient, func(cmd *cobra.Command, args []string, cc *commandContext, client handoverClient) error {
+			kind, err := parseHandoverProblem(category)
+			if err != nil {
+				return err
+			}
+			name := qualifyName(args[0], serverPrefix)
+			resp, err := invoke(cmd, client.ReportBareMetalHandoverProblem, &baremetalv1.ReportBareMetalHandoverProblemRequest{
+				LeaseName: name, Category: kind, Description: description,
+			})
+			if err != nil {
+				return unknownOr(err, "the problem was reported", "metalhost baremetal handover get "+lastSegment(name))
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+	report.Flags().StringVar(&category, "category", "", "hardware-mismatch, not-reachable, performance or other (required)")
+	report.Flags().StringVar(&description, "description", "", "what is wrong (required)")
+	_ = report.MarkFlagRequired("category")
+	_ = report.MarkFlagRequired("description")
+
+	cmd.AddCommand(get, accept, report)
+	return cmd
+}
+
+func parseHandoverProblem(raw string) (baremetalv1.HandoverProblemCategory, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "hardware-mismatch":
+		return baremetalv1.HandoverProblemCategory_HANDOVER_PROBLEM_CATEGORY_HARDWARE_MISMATCH, nil
+	case "not-reachable":
+		return baremetalv1.HandoverProblemCategory_HANDOVER_PROBLEM_CATEGORY_NOT_REACHABLE, nil
+	case "performance":
+		return baremetalv1.HandoverProblemCategory_HANDOVER_PROBLEM_CATEGORY_PERFORMANCE, nil
+	case "other":
+		return baremetalv1.HandoverProblemCategory_HANDOVER_PROBLEM_CATEGORY_OTHER, nil
+	default:
+		return 0, refuse("invalid --category %q: want hardware-mismatch, not-reachable, performance or other", raw)
+	}
+}
+
+// --- Invoices -----------------------------------------------------------------------------
+
+type invoicingClient = invoicingv1connect.InvoicingServiceClient
+
+func bmInvoicesCommand(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{Use: "invoices", Short: "Invoices of your server contracts (usage statements are under wallet invoice)"}
+
+	var pages pageFlags
+	var unpaid bool
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List the organization's server invoices",
+		RunE: withClient(opts, (*commandContext).invoicingClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client invoicingClient) error {
+			org, err := requireOrgName(cc)
+			if err != nil {
+				return err
+			}
+			return doList(cmd, cc, client.ListInvoices, &invoicingv1.ListInvoicesRequest{
+				OrganizationName: org, UnpaidOnly: unpaid, PageSize: effectivePageSize(pages), PageToken: pages.pageToken,
+			}, pages.all)
+		}),
+	}
+	addPageFlags(list, &pages)
+	list.Flags().BoolVar(&unpaid, "unpaid", false, "only invoices that still have an amount due")
+
+	get := &cobra.Command{
+		Use:   "get INVOICE",
+		Short: "Show an invoice, its lines and how to pay it",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).invoicingClient, func(cmd *cobra.Command, args []string, cc *commandContext, client invoicingClient) error {
+			resp, err := invoke(cmd, client.GetInvoice, &invoicingv1.GetInvoiceRequest{Name: qualifyName(args[0], invoicePrefix)})
+			if err != nil {
+				return err
+			}
+			return cc.write(unwrapSingleResource(resp))
+		}),
+	}
+
+	pdf := &cobra.Command{
+		Use:   "pdf INVOICE",
+		Short: "Get a short-lived address to download an invoice as PDF",
+		Args:  cobra.ExactArgs(1),
+		RunE: withClient(opts, (*commandContext).invoicingClient, func(cmd *cobra.Command, args []string, cc *commandContext, client invoicingClient) error {
+			return do(cmd, cc, client.GetInvoicePdfUrl, &invoicingv1.GetInvoicePdfUrlRequest{Name: qualifyName(args[0], invoicePrefix)})
+		}),
+	}
+	cmd.AddCommand(list, get, pdf)
+	return cmd
+}
