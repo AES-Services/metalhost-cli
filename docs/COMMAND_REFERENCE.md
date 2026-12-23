@@ -32,6 +32,7 @@ Not every verb is available for every kind. For example, `network` is list-only 
 - `project`, `org`: project and organization lifecycle/activity. `project delete` works only on an empty project, and `org delete` only on an organization without projects.
 - `ops` (`operations`): `list`, `get`, and `wait`.
 - `vm`: virtual-machine lifecycle and VM-specific actions.
+  - `vm apply -f FILE` creates a VM from a manifest. A VM that is paid for in advance is bought once for each `metadata.name` in a project; see [Scripting](SCRIPTING.md#create-a-vm-from-a-manifest).
 - `storage`: nested disk and file-share commands.
 - `disk`: top-level disk shortcut and disk actions.
 - `file-share`: top-level file-share shortcut.

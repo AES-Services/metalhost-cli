@@ -180,21 +180,11 @@ func newVMCommands(opts *rootOptions) []*cobra.Command {
 			},
 		}
 
-		client, err := ctx.computeClient()
-		if err != nil {
-			return err
+		// The server refuses these two without a key: a repeat could take the address or the payment twice.
+		if createKey == "" && (publicIPName != "" || paidInAdvance(billingMode)) {
+			createKey = newVMKey(cmd)
 		}
-		// An existing public IP binding is retry-sensitive: the server requires an
-		// Idempotency-Key so a retried create cannot claim the address twice.
-		if publicIPName != "" && createKey == "" {
-			createKey = newRequestID()
-			fmt.Fprintf(cmd.ErrOrStderr(), "Idempotency key %s (pass --idempotency-key %s to retry this create).\n", createKey, createKey)
-		}
-		resp, err := client.CreateVirtualMachine(cmd.Context(), backupRequest(&computev1.CreateVirtualMachineRequest{Manifest: manifest}, createKey))
-		if err != nil {
-			return err
-		}
-		return ctx.write(resp.Msg)
+		return createVM(cmd, ctx, manifest, createKey)
 	}}
 	create.Flags().StringVar(&createProject, "project", "", "project (defaults to active profile project)")
 	create.Flags().StringVar(&region, "region", "", "datacenter, e.g. datacenters/us-dal-1 (defaults to profile region)")
@@ -212,7 +202,7 @@ func newVMCommands(opts *rootOptions) []*cobra.Command {
 	create.Flags().StringVar(&network, "network", "", "network resource name from `metalhost network list` (defaults to the project's default network)")
 	create.Flags().StringVar(&publicIPName, "public-ip", "", "attach a reserved public IP (from `metalhost public-ip list`) instead of allocating a new one")
 	create.Flags().Int64Var(&publicIPGeneration, "public-ip-generation", 0, "current generation of --public-ip (from `metalhost public-ip get`)")
-	create.Flags().StringVar(&createKey, "idempotency-key", "", "reuse this key to retry an uncertain create (generated with --public-ip)")
+	create.Flags().StringVar(&createKey, "idempotency-key", "", "reuse this key to retry an uncertain create (generated with --public-ip and for a monthly --billing-mode)")
 	create.Flags().BoolVar(&privateOnly, "private-only", false, "no public IPv4 address; reachable only on the private network")
 	create.Flags().StringSliceVar(&securityGroups, "security-group", nil, "security group resource name to apply (repeatable)")
 	create.Flags().StringVar(&linuxUser, "user", "", "login username to create (default ubuntu when keys/password given)")

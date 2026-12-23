@@ -76,6 +76,24 @@ Branch on the exit code (above) or the reason (`aes.errors.v1.ErrorReason` value
 
 Mutations that take a request ID (`network create`, `firewall create|delete`, and every `--file` request) generate one when you omit it and print it on stderr. Retry an uncertain mutation with that same ID; a new ID performs the action again.
 
+## Create a VM from a manifest
+
+```sh
+metalhost vm apply -f vm.yaml --wait
+```
+
+`vm apply` creates a VM; it does not change one. Each run creates another VM, unless the create has an idempotency key that was used before:
+
+- A VM that is paid for in advance (`BILLING_MODE_MONTHLY_1`, `_3`, `_6` or `_12`) always has a key. `vm apply` takes it from `metadata.name`, so running it again does not buy a second VM. Such a manifest needs a name or `--idempotency-key`.
+- A VM that is billed by the hour has a key only when you pass `--idempotency-key`, or when it takes a reserved public IP.
+
+`vm create` prints the key it makes for a monthly `--billing-mode` or for `--public-ip`. It is a new one each time, so pass it back with `--idempotency-key` to finish an earlier attempt.
+
+- Exit 0: the operation that creates the VM is on stdout. When an earlier run started it and it has already succeeded, stderr says so.
+- Exit 6: the VM may have been created, because the server's answer did not arrive. Run the same command again with the key it names. It does not create a second VM. Without a key, look at `metalhost vm list` first.
+- Exit 2 with "nothing new was created": the key belongs to an earlier create that failed or was cancelled, or whose VM is deleted. Use a new `--idempotency-key` to create the VM again.
+- Exit 1 with "nothing new was created": the key belongs to a create with another manifest. The VM was not changed.
+
 ## Order a server
 
 An order takes money and commits your organization to a contract, so a script has to state the terms version and the price it accepts:

@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protojson"
 	"gopkg.in/yaml.v3"
@@ -20,12 +19,15 @@ import (
 // VirtualMachineManifest file (the same schema the dashboard sends). The manifest is the public
 // contract; this is just yaml/json → the proto message → CreateVirtualMachine.
 func vmApplyCommand(opts *rootOptions) *cobra.Command {
-	var file, project, region string
+	var file, project, region, key string
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Create a VM from a declarative manifest file (-f vm.yaml)",
 		Long: "Create a VM from a VirtualMachineManifest (compute.metalhost.io/v1) in YAML or JSON.\n" +
 			"metadata.project and spec.region fall back to the active profile (or --project/--region) when omitted.\n\n" +
+			"Each run creates another VM, unless the VM is paid for in advance (a monthly spec.billing.mode).\n" +
+			"Such a VM is bought once for each metadata.name in a project: applying the manifest again shows\n" +
+			"the first create. To buy another VM with the same name, pass a new --idempotency-key.\n\n" +
 			"Example:\n  metalhost vm apply -f vm.yaml",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(file) == "" {
@@ -60,21 +62,17 @@ func vmApplyCommand(opts *rootOptions) *cobra.Command {
 					manifest.Spec.Region = r
 				}
 			}
-			client, err := ctx.computeClient()
+			key, err := applyKey(cmd, manifest, strings.TrimSpace(key))
 			if err != nil {
 				return err
 			}
-			resp, err := client.CreateVirtualMachine(cmd.Context(),
-				connect.NewRequest(&computev1.CreateVirtualMachineRequest{Manifest: manifest}))
-			if err != nil {
-				return err
-			}
-			return ctx.write(resp.Msg)
+			return createVM(cmd, ctx, manifest, key)
 		},
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "manifest file (YAML or JSON; '-' for stdin)")
 	cmd.Flags().StringVar(&project, "project", "", "override/fill metadata.project")
 	cmd.Flags().StringVar(&region, "region", "", "override/fill spec.region")
+	cmd.Flags().StringVar(&key, "idempotency-key", "", "key of this create: a run with a key used before creates nothing new (default for a VM paid for in advance: from metadata.name)")
 	return cmd
 }
 
