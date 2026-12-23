@@ -298,7 +298,7 @@ var listColumns = map[protoreflect.FullName][]string{
 		"reference", "name", "state", "monthly_total_minor", "prepayment_total_minor", "valid_until_unix", "order_name",
 	},
 	"aes.baremetal.v1.BareMetalQuoteLine": {
-		"line_no", "sku_display_name", "quantity", "term_months", "server_monthly_minor", "ipv4_monthly_minor", "prepayment_minor",
+		"line_no", "sku_display_name", "quantity", "stock.state", "stock.eta_business_days", "term_months", "server_monthly_minor", "ipv4_monthly_minor", "prepayment_minor",
 	},
 	"aes.baremetal.v1.BareMetalCommitment": {
 		"name", "lease_name", "state", "term_months", "month_to_month", "monthly_price_minor", "term_end_date", "end_effective_date",

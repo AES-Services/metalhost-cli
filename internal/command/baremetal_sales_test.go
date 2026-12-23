@@ -68,6 +68,9 @@ type salesAPI struct {
 	readPrice   *baremetalv1.GetBareMetalBuildQuoteRequest
 	deleted     *baremetalv1.DeleteBareMetalBuildQuoteRequest
 	quote       *baremetalv1.BareMetalQuote
+	acceptance  *baremetalv1.PreviewBareMetalQuoteAcceptanceResponse
+	acceptErr   error
+	acceptAsked int
 
 	contract   *baremetalv1.BareMetalCommitment
 	asked      *baremetalv1.GetBareMetalCommitmentRequest
@@ -213,6 +216,17 @@ func (a *salesAPI) DeleteBareMetalBuildQuote(_ context.Context, r *connect.Reque
 
 func (a *salesAPI) GetBareMetalQuote(context.Context, *connect.Request[baremetalv1.GetBareMetalQuoteRequest]) (*connect.Response[baremetalv1.GetBareMetalQuoteResponse], error) {
 	return connect.NewResponse(&baremetalv1.GetBareMetalQuoteResponse{Quote: a.quote}), nil
+}
+
+func (a *salesAPI) PreviewBareMetalQuoteAcceptance(_ context.Context, r *connect.Request[baremetalv1.PreviewBareMetalQuoteAcceptanceRequest]) (*connect.Response[baremetalv1.PreviewBareMetalQuoteAcceptanceResponse], error) {
+	a.acceptAsked++
+	if a.acceptErr != nil {
+		return nil, a.acceptErr
+	}
+	if r.Msg.GetName() != a.quote.GetName() {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("another quote"))
+	}
+	return connect.NewResponse(a.acceptance), nil
 }
 
 func (a *salesAPI) GetProject(_ context.Context, r *connect.Request[projectv1.GetProjectRequest]) (*connect.Response[projectv1.GetProjectResponse], error) {
@@ -1539,20 +1553,43 @@ func TestConsolePrintsTheViewerAddress(t *testing.T) {
 }
 
 func TestQuoteSaysWhereToAcceptIt(t *testing.T) {
-	quote := &baremetalv1.BareMetalQuote{Name: "bare-metal-quotes/q-1", OrganizationName: "organizations/acme", State: baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT}
-	if got := acceptPage("https://api.example.com", quote); got != "https://app.example.com/o/acme/orders/quotes/q-1" {
-		t.Fatalf("page %q", got)
-	}
-	if got := acceptPage("http://127.0.0.1:8080", quote); got != "" {
-		t.Fatalf("an installation whose web app is not known: %q", got)
-	}
-	got := runSales(t, &salesAPI{quote: quote}, false, "", "quotes", "get", "q-1", "-o", "json")
-	requireText(t, "stderr", got.stderr, "Accept it at http://app.example.test/o/acme/orders/quotes/q-1")
+	quote := &baremetalv1.BareMetalQuote{Name: "bare-metal-quotes/q-1", OrganizationName: "organizations/acme", State: baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT,
+		Lines: []*baremetalv1.BareMetalQuoteLine{{LineNo: 1, SkuDisplayName: "Example One", Quantity: 2,
+			Stock: &baremetalv1.BareMetalStockInfo{State: baremetalv1.StockState_STOCK_STATE_SOLD_AHEAD, EtaBusinessDays: 7}}}}
+	const page = "http://app.example.test/o/acme/orders/quotes/q-1"
+	api := &salesAPI{quote: quote, acceptance: &baremetalv1.PreviewBareMetalQuoteAcceptanceResponse{Quote: quote}}
+	got := runSales(t, api, false, "", "quotes", "get", "q-1", "-o", "json")
+	requireText(t, "stderr", got.stderr, "Accept it at "+page)
 	if !strings.HasPrefix(got.stdout, "{") || strings.Contains(got.stdout, "Accept it") {
 		t.Fatalf("stdout:\n%s", got.stdout)
 	}
-	quote.State = baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_EXPIRED
-	if got := acceptPage("https://api.example.com", quote); got != "" {
-		t.Fatalf("an expired quote is offered at %q", got)
+	requireText(t, "table", runSales(t, api, false, "", "quotes", "get", "q-1").stdout, "SOLD_AHEAD", "ETA_BUSINESS_DAYS")
+
+	// A quote holds no servers, so an open one can still be refused. Its page shows the same.
+	api.acceptance.Blockers = []*baremetalv1.BareMetalOrderBlocker{{Reason: "SOLD_OUT", Message: "Example One is sold out."}}
+	got = runSales(t, api, false, "", "quotes", "get", "q-1")
+	requireText(t, "stderr", got.stderr, "The quote cannot be accepted yet:\n  - Example One is sold out. (SOLD_OUT)", "Its page in the web app is "+page)
+	if got.code != 0 || strings.Contains(got.stderr, "Accept it at") {
+		t.Fatalf("code %d:\n%s", got.code, got.stderr)
+	}
+
+	// The quote is what was asked for, so a check that fails does not fail the command.
+	api.acceptErr = connect.NewError(connect.CodeUnavailable, errors.New("connection lost"))
+	got = runSales(t, api, false, "", "quotes", "get", "q-1")
+	requireText(t, "stderr", got.stderr, "We could not check whether the quote can be accepted now (connection lost).", page)
+	if got.code != 0 || strings.Contains(got.stderr, "Accept it at") {
+		t.Fatalf("code %d:\n%s", got.code, got.stderr)
+	}
+
+	quote.State, api.acceptAsked = baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_EXPIRED, 0
+	if got := runSales(t, api, false, "", "quotes", "get", "q-1"); got.stderr != "" || api.acceptAsked != 0 {
+		t.Fatalf("an expired quote, asked %d times:\n%s", api.acceptAsked, got.stderr)
+	}
+
+	if got := appPage("https://api.example.com", "organizations/acme", "orders"); got != "https://app.example.com/o/acme/orders" {
+		t.Fatalf("page %q", got)
+	}
+	if got := appPage("http://127.0.0.1:8080", "organizations/acme", "orders"); got != "" {
+		t.Fatalf("an installation whose web app is not known: %q", got)
 	}
 }

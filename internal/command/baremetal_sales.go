@@ -1217,7 +1217,7 @@ func bmQuotesCommand(opts *rootOptions) *cobra.Command {
 
 	get := &cobra.Command{
 		Use:   "get QUOTE",
-		Short: "Show a quote and where to accept it",
+		Short: "Show a quote, and where to accept it or what stops that",
 		Args:  cobra.ExactArgs(1),
 		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
 			resp, err := client.GetBareMetalQuote(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalQuoteRequest{Name: qualifyName(args[0], quotePrefix)}))
@@ -1228,8 +1228,8 @@ func bmQuotesCommand(opts *rootOptions) *cobra.Command {
 			if err := cc.write(quote); err != nil {
 				return err
 			}
-			if page := acceptPage(cc.profile.Endpoint, quote); page != "" {
-				fmt.Fprintf(cmd.ErrOrStderr(), "\nAccept it at %s\n", page)
+			if text := quoteAcceptance(cmd, client, cc.profile.Endpoint, quote); text != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "\n%s\n", text)
 			}
 			return nil
 		}),
@@ -1238,13 +1238,28 @@ func bmQuotesCommand(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-// acceptPage is the web page where a quote is accepted, or "" when it cannot be accepted now or the
-// web app's address is not known.
-func acceptPage(endpoint string, quote *baremetalv1.BareMetalQuote) string {
+// quoteAcceptance says where an open quote is accepted, or what stops that now. A quote holds no
+// servers, and the account may not be ready to pay, so an open one can still be refused.
+func quoteAcceptance(cmd *cobra.Command, client baremetalv1connect.BareMetalOrderServiceClient, endpoint string, quote *baremetalv1.BareMetalQuote) string {
 	if quote.GetState() != baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT {
 		return ""
 	}
-	return appPage(endpoint, quote.GetOrganizationName(), "orders/quotes/"+lastSegment(quote.GetName()))
+	page := appPage(endpoint, quote.GetOrganizationName(), "orders/quotes/"+lastSegment(quote.GetName()))
+	see := ""
+	if page != "" {
+		see = "\nIts page in the web app is " + page
+	}
+	resp, err := client.PreviewBareMetalQuoteAcceptance(cmd.Context(), connect.NewRequest(&baremetalv1.PreviewBareMetalQuoteAcceptanceRequest{Name: quote.GetName()}))
+	if err != nil {
+		return fmt.Sprintf("We could not check whether the quote can be accepted now (%s).", errorText(err)) + see
+	}
+	if problems := blockerTexts(resp.Msg.GetBlockers()); len(problems) > 0 {
+		return "The quote cannot be accepted yet:\n" + bullets(problems) + see
+	}
+	if page == "" {
+		return ""
+	}
+	return "Accept it at " + page
 }
 
 // appPage is the address of an organization's page in the web app, or "" when the app's address is
