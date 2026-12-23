@@ -1172,6 +1172,17 @@ func TestContractEndSendsWhatWasPreviewed(t *testing.T) {
 	}
 }
 
+// What the server says about an advance payment it keeps comes with its words about the data.
+func TestContractEndSaysWhatHappensToAnAdvancePayment(t *testing.T) {
+	api := contractAPI(0)
+	api.endPreview.PrepaymentAppliedMinor, api.endPreview.PrepaymentRefundMinor = 45000, 1500
+	api.endPreview.DataStatement = "Copy your data first. Metalhost retains the rest of the prepayment."
+	got := runSales(t, api, true, "n\n", "contract", "end", "web-1", "--now")
+	requireText(t, "stderr", got.stderr, "Advance payment used:  $450.00", "Refunded to you:       $15.00",
+		"What happens:          Copy your data first. Metalhost retains the rest of the prepayment.")
+	requireText(t, "help", runSales(t, api, false, "", "contract", "end", "--help").stdout, "what happens to an advance payment and to the data")
+}
+
 func TestContractEndWithoutAnAnswerSaysWhereToLook(t *testing.T) {
 	api := contractAPI(0)
 	api.endErr = connect.NewError(connect.CodeUnavailable, errors.New("busy"))

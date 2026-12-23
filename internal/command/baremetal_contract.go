@@ -196,8 +196,8 @@ By default the service ends at the earliest date that costs nothing extra, and t
 yours until then. With --now it ends at once: the server is powered off and disconnected, and
 what remains of the contract may still be owed.
 
-The date, what is owed and what happens to the data are shown first, and nothing is ended
-before you answer the question.
+The date, what is owed and what happens to an advance payment and to the data are shown first,
+and nothing is ended before you answer the question.
 
 A script answers it with --yes. When an amount is owed, --yes alone ends nothing: the script
 also has to state exactly that amount with --acknowledge-amount-minor.`,
@@ -311,8 +311,9 @@ func endSummary(server string, now bool, p *baremetalv1.PreviewEndBareMetalServi
 	if v := p.GetNoticeDeadlineDate(); v != "" {
 		pairs = append(pairs, [2]string{"Last day to give notice", v})
 	}
+	// The server's words: about the data, and about an advance payment that Metalhost keeps.
 	if v := p.GetDataStatement(); v != "" {
-		pairs = append(pairs, [2]string{"Your data", v})
+		pairs = append(pairs, [2]string{"What happens", v})
 	}
 	return pairs
 }
