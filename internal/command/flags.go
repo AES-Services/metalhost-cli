@@ -90,7 +90,7 @@ func confirmDestructive(cmd *cobra.Command, yes bool, action, target string) err
 	pr := newPromptReader(cmd)
 	ans := strings.ToLower(strings.TrimSpace(pr.readLine(fmt.Sprintf("%s %s — this is irreversible. Continue? [y/N]: ", action, target))))
 	if ans != "y" && ans != "yes" {
-		return errors.New("aborted")
+		return aborted(cmd)
 	}
 	return nil
 }

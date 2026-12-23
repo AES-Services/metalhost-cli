@@ -48,7 +48,7 @@ Not every verb is available for every kind. For example, `network` is list-only 
   - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. `end` and `keep` show what follows and ask first. For servers without a contract: `autorenew-off`, `renew`, `release`.
   - Operating: `list`, `get`, `power`, `reinstall`, `console`, and `inventory` (the published fleet).
   - `reinstall` keeps what you leave out, and a stored setup script runs again. Give another one with `--user-data TEXT` or `--user-data-file FILE`, or delete it with `--remove-user-data`.
-  - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog.
+  - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog. `iso delete` asks first; a script needs `--yes`.
   - `offers`, `quote` and `order --host` leased one named host. They are no longer available and exit with status 2.
 - `wallet`: accounts, wallets, top-ups, payments, invoices, and usage.
 - `quota`: current project quotas, `request` an increase, and list your `requests`.

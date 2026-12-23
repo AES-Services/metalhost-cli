@@ -597,6 +597,7 @@ func bmISOFromURLCommand(opts *rootOptions) *cobra.Command {
 
 func bmISODeleteCommand(opts *rootOptions) *cobra.Command {
 	var project, objectKey string
+	var yes bool
 	cmd := &cobra.Command{
 		Use:   "delete",
 		Short: "Delete an ISO from the library",
@@ -607,6 +608,9 @@ func bmISODeleteCommand(opts *rootOptions) *cobra.Command {
 			}
 			projectName, err := requireProject(ctx, project)
 			if err != nil {
+				return err
+			}
+			if err := confirmDestructive(cmd, yes, "Delete ISO", objectKey); err != nil {
 				return err
 			}
 			client, err := ctx.bareMetalClient()
@@ -625,6 +629,7 @@ func bmISODeleteCommand(opts *rootOptions) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&project, "project", "", "project whose org owns the library (defaults to active profile project)")
 	cmd.Flags().StringVar(&objectKey, "object-key", "", "ISO object key (from `iso list`) (required)")
+	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
 	_ = cmd.MarkFlagRequired("object-key")
 	return cmd
 }

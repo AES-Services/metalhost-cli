@@ -117,7 +117,7 @@ metalhost baremetal contract end web-1 --now --yes --acknowledge-amount-minor AM
 
 ## Prompts and timeouts
 
-Global `--wait` timeout is an error. Destructive commands may prompt; pass the leaf command's `--yes` flag when available.
+Global `--wait` timeout is an error. Most destructive commands ask first and have a `--yes` flag that skips the question. Where nobody answers, they change nothing and exit with status 1.
 
 ## Declarative pipelines
 

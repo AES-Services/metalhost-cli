@@ -95,6 +95,7 @@ type salesAPI struct {
 	instance     *baremetalv1.BareMetalInstance
 	released     []string
 	reinstalled  []*baremetalv1.ReinstallBareMetalRequest
+	deletedISOs  []*baremetalv1.DeleteBareMetalISORequest
 }
 
 func (a *salesAPI) PreviewBareMetalOrder(_ context.Context, r *connect.Request[baremetalv1.PreviewBareMetalOrderRequest]) (*connect.Response[baremetalv1.PreviewBareMetalOrderResponse], error) {
@@ -254,6 +255,11 @@ func (a *salesAPI) ReleaseBareMetalInstance(_ context.Context, r *connect.Reques
 func (a *salesAPI) ReinstallBareMetal(_ context.Context, r *connect.Request[baremetalv1.ReinstallBareMetalRequest]) (*connect.Response[baremetalv1.ReinstallBareMetalResponse], error) {
 	a.reinstalled = append(a.reinstalled, r.Msg)
 	return connect.NewResponse(&baremetalv1.ReinstallBareMetalResponse{Instance: a.instance}), nil
+}
+
+func (a *salesAPI) DeleteBareMetalISO(_ context.Context, r *connect.Request[baremetalv1.DeleteBareMetalISORequest]) (*connect.Response[baremetalv1.DeleteBareMetalISOResponse], error) {
+	a.deletedISOs = append(a.deletedISOs, r.Msg)
+	return connect.NewResponse(&baremetalv1.DeleteBareMetalISOResponse{}), nil
 }
 
 // apiError is an error as the API sends it, with its reason and metadata.
@@ -1447,6 +1453,35 @@ func TestReinstallThatIsNotSent(t *testing.T) {
 	api := &salesAPI{}
 	if got := runSales(t, api, true, "n\n", "reinstall", "web-1"); got.code != 1 || len(api.paths) != 0 {
 		t.Fatalf("declined: code %d, calls %v", got.code, api.paths)
+	}
+}
+
+func TestISODeleteAsksFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		terminal bool
+		answer   string
+		args     []string
+		code     int
+		want     string
+	}{
+		{"answered", true, "y\n", nil, 0, "Delete ISO isos/acme/one.iso"},
+		{"declined", true, "n\n", nil, 1, "aborted; nothing was changed\n"},
+		// Scripts written before the question existed fail, and are told how to go on.
+		{"nobody to answer", false, "", nil, 1, "To run this without the question, add --yes"},
+		{"from a script", false, "", []string{"--yes"}, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &salesAPI{}
+			got := runSales(t, api, tc.terminal, tc.answer, append([]string{"iso", "delete", "--project", testProject, "--object-key", "isos/acme/one.iso"}, tc.args...)...)
+			if got.code != tc.code || len(api.paths) != 1-tc.code {
+				t.Fatalf("code %d, calls %v:\n%s", got.code, api.paths, got.stderr)
+			}
+			requireText(t, "stderr", got.stderr, tc.want)
+			if want := (&baremetalv1.DeleteBareMetalISORequest{ProjectName: testProject, ObjectKey: "isos/acme/one.iso"}); tc.code == 0 && !proto.Equal(api.deletedISOs[0], want) {
+				t.Fatalf("sent %v", api.deletedISOs)
+			}
+		})
 	}
 }
 
