@@ -397,7 +397,7 @@ func TestOrderSendsExactlyWhatWasPreviewed(t *testing.T) {
 		t.Fatalf("key %q", key)
 	}
 	requireText(t, "stderr", got.stderr, "--idempotency-key "+key, "$450.00 before tax", "$900.00 before tax", "$5400.00 before tax",
-		"It covers the last 2 months of the term. Once paid, it is not refunded if you cancel the order.", "The term runs through 31 December 2027.", "about 7 business days", "https://example.com/terms",
+		"It covers the last 2 months of the term. Once paid, it goes back to your wallet if you cancel the order before it is confirmed. After that it is not refunded", "The term runs through 31 December 2027.", "about 7 business days", "https://example.com/terms",
 		"debian-12", "ops, with SSH key "+testSSHKey+", projects/main/ssh-keys/desk", script)
 	// The order itself, with the server it is for, and nothing else goes to stdout.
 	requireText(t, "stdout", got.stdout, "bare-metal-orders/order-of-web-1", "CONFIRMED", "LINES:", "web-1")
@@ -851,7 +851,7 @@ func TestBareMetalHelpNamesWhatExists(t *testing.T) {
 	requireText(t, "help", help, "--os-image ubuntu-24-04", "--ssh-key-name")
 	order := runSales(t, api, false, "", "order", "--help").stdout
 	requireText(t, "order help", order, "--os-image ubuntu-24-04", "ubuntu-26-04, ubuntu-24-04, ubuntu-22-04 or debian-12", "An order needs\nan SSH key or a setup script")
-	requireText(t, "cancel help", runSales(t, api, false, "", "orders", "cancel", "--help").stdout, "A confirmed order is not cancelled here.")
+	requireText(t, "cancel help", runSales(t, api, false, "", "orders", "cancel", "--help").stdout, "What you paid in advance for it goes back to your wallet.", "A confirmed order is not cancelled here.")
 	for line := range strings.Lines(runSales(t, api, false, "", "reinstall", "--help").stdout) {
 		if strings.Contains(line, "--custom-image-url string") {
 			requireText(t, "reinstall help", line, notForCatalogServers)
@@ -989,12 +989,12 @@ func TestOrdersListAndCancel(t *testing.T) {
 	if got = runSales(t, api, true, "n\n", "orders", "cancel", "o-1"); got.code != 1 || api.cancelled != nil {
 		t.Fatalf("code %d, cancelled %v", got.code, api.cancelled)
 	}
-	requireText(t, "stderr", got.stderr, "$900.00 before tax. Once paid, it goes back to your wallet")
+	requireText(t, "stderr", got.stderr, "$900.00 before tax. What you paid of it goes back to your wallet.")
 	api.orders[0].AgreementPolicyVersion = "policy-1"
 	if got = runSales(t, api, false, "", "orders", "cancel", "o-1", "--yes"); got.code != 0 {
 		t.Fatalf("code %d:\n%s", got.code, got.stderr)
 	}
-	requireText(t, "stderr", got.stderr, "$900.00 before tax. Once paid, it is not refunded if you cancel the order.")
+	requireText(t, "stderr", got.stderr, "$900.00 before tax. What you paid of it goes back to your wallet.")
 	if c := api.cancelled; c.GetName() != "bare-metal-orders/o-1" || c.GetExpectedVersion() != 4 || c.GetIdempotencyKey() == "" {
 		t.Fatalf("cancelled %v", c)
 	}

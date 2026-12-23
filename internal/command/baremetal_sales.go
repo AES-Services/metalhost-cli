@@ -497,7 +497,7 @@ func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse
 		if price.PrepaymentTaxEstimateMinor != nil {
 			paid += fmt.Sprintf(", plus about %s tax", money(price.GetPrepaymentTaxEstimateMinor()))
 		}
-		paid = sentences(paid+".", price.GetPrepaymentExplanation(), cancelledPrepayment(p.GetAgreementPolicyVersion()))
+		paid = sentences(paid+".", price.GetPrepaymentExplanation(), prepaymentRefund)
 	}
 	pairs = append(pairs, [2]string{"Paid in advance", paid})
 
@@ -522,14 +522,9 @@ func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse
 	return output.WritePairs(w, pairs)
 }
 
-// cancelledPrepayment says what a customer who cancels an order gets back of an advance payment
-// already paid. Orders placed under an agreement policy keep it; older ones return it.
-func cancelledPrepayment(agreementPolicyVersion string) string {
-	if agreementPolicyVersion != "" {
-		return "Once paid, it is not refunded if you cancel the order."
-	}
-	return "Once paid, it goes back to your wallet if you cancel the order before it is confirmed."
-}
+// prepaymentRefund says when a customer gets a paid advance payment back.
+const prepaymentRefund = "Once paid, it goes back to your wallet if you cancel the order before it is confirmed. " +
+	"After that it is not refunded, unless a server is so late that you can cancel it."
 
 func sentences(parts ...string) string {
 	var out []string
@@ -638,9 +633,9 @@ func bmOrderCommand(opts *rootOptions) *cobra.Command {
 		Long: `Order a server from the catalog.
 
 The order takes the advance payment shown and commits your organization to the minimum
-commitment shown. The preview says whether the payment comes back if you cancel. The order
-is previewed first and asks before it is placed. When there are service terms to accept,
-nothing is ordered unless --accept-terms names their current version.
+commitment shown. If you cancel the order before it is confirmed, the payment goes back to
+your wallet. The order is previewed first and asks before it is placed. When there are service
+terms to accept, nothing is ordered unless --accept-terms names their current version.
 
 The server is set up with the operating system, login user and SSH keys shown. An order needs
 an SSH key or a setup script, because nobody could sign in to the server without one.
@@ -1054,8 +1049,7 @@ func bmOrdersCommand(opts *rootOptions) *cobra.Command {
 		Short: "Cancel an order that is not confirmed yet",
 		Long: `Cancel an order that is not confirmed yet.
 
-What happens to an advance payment that was already paid is shown before the order is
-cancelled. For most orders it is not refunded.
+What you paid in advance for it goes back to your wallet.
 
 A confirmed order is not cancelled here. If a server of it can be cancelled because it is
 late, the command shows from which date. You cancel it on the order's page in the web app.`,
@@ -1071,8 +1065,8 @@ late, the command shows from which date. You cancel it on the order's page in th
 				return refuseConfirmed(cc.profile.Endpoint, order)
 			}
 			if amount := order.GetPrepaymentTotalMinor(); amount > 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "The advance payment of this order is %s before tax. %s\n",
-					output.Money(amount, order.GetCurrency()), cancelledPrepayment(order.GetAgreementPolicyVersion()))
+				fmt.Fprintf(cmd.ErrOrStderr(), "The advance payment of this order is %s before tax. What you paid of it goes back to your wallet.\n",
+					output.Money(amount, order.GetCurrency()))
 			}
 			if err := confirm(cmd, yes, fmt.Sprintf("Cancel order %s for %s?", order.GetReference(), orderServers(order))); err != nil {
 				return err
