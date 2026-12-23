@@ -238,8 +238,16 @@ func bmPowerCommand(opts *rootOptions) *cobra.Command {
 	var action string
 	cmd := &cobra.Command{
 		Use:   "power NAME",
-		Short: "BMC power action (on | off | reboot)",
-		Args:  cobra.ExactArgs(1),
+		Short: "Switch a server on or off, or restart it (off cuts the power at once)",
+		Long: `Switch a server on or off, or restart it, through its remote management and not its operating system.
+
+"--action off" cuts the power at once. The operating system is not asked to shut down, and what
+it has not written to its disks is lost. For a clean shutdown or restart, sign in to the server
+and use the operating system, for example "sudo poweroff" or "sudo reboot".
+
+The command does not ask first. "--action on" switches the server on again. A server that is off
+is billed as before.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
@@ -263,7 +271,7 @@ func bmPowerCommand(opts *rootOptions) *cobra.Command {
 			return ctx.write(unwrapSingleResource(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&action, "action", "", "on | off | reboot (required)")
+	cmd.Flags().StringVar(&action, "action", "", "on, off (cuts the power at once) or reboot (required)")
 	_ = cmd.MarkFlagRequired("action")
 	return cmd
 }

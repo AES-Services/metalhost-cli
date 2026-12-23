@@ -96,6 +96,7 @@ type salesAPI struct {
 	released     []string
 	reinstalled  []*baremetalv1.ReinstallBareMetalRequest
 	deletedISOs  []*baremetalv1.DeleteBareMetalISORequest
+	powered      []*baremetalv1.SetBareMetalPowerRequest
 }
 
 func (a *salesAPI) PreviewBareMetalOrder(_ context.Context, r *connect.Request[baremetalv1.PreviewBareMetalOrderRequest]) (*connect.Response[baremetalv1.PreviewBareMetalOrderResponse], error) {
@@ -255,6 +256,11 @@ func (a *salesAPI) ReleaseBareMetalInstance(_ context.Context, r *connect.Reques
 func (a *salesAPI) ReinstallBareMetal(_ context.Context, r *connect.Request[baremetalv1.ReinstallBareMetalRequest]) (*connect.Response[baremetalv1.ReinstallBareMetalResponse], error) {
 	a.reinstalled = append(a.reinstalled, r.Msg)
 	return connect.NewResponse(&baremetalv1.ReinstallBareMetalResponse{Instance: a.instance}), nil
+}
+
+func (a *salesAPI) SetBareMetalPower(_ context.Context, r *connect.Request[baremetalv1.SetBareMetalPowerRequest]) (*connect.Response[baremetalv1.SetBareMetalPowerResponse], error) {
+	a.powered = append(a.powered, r.Msg)
+	return connect.NewResponse(&baremetalv1.SetBareMetalPowerResponse{Instance: &baremetalv1.BareMetalInstance{Name: r.Msg.GetName()}}), nil
 }
 
 func (a *salesAPI) DeleteBareMetalISO(_ context.Context, r *connect.Request[baremetalv1.DeleteBareMetalISORequest]) (*connect.Response[baremetalv1.DeleteBareMetalISOResponse], error) {
@@ -1483,6 +1489,18 @@ func TestISODeleteAsksFirst(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Switching off can be taken back with --action on, so like `vm stop` it does not ask. What cannot be
+// taken back is what the server had not saved, and the help has to say that.
+func TestPowerOffDoesNotAskAndSaysWhatItDoes(t *testing.T) {
+	api := &salesAPI{}
+	got := runSales(t, api, false, "", "power", "web-1", "--action", "off")
+	if got.code != 0 || len(api.powered) != 1 || api.powered[0].GetAction() != baremetalv1.BareMetalPowerAction_BARE_METAL_POWER_ACTION_OFF {
+		t.Fatalf("code %d, sent %v:\n%s", got.code, api.powered, got.stderr)
+	}
+	requireText(t, "help", runSales(t, api, false, "", "power", "--help").stdout,
+		"cuts the power at once", "not written to its disks is lost", "sudo poweroff", "does not ask first", "off (cuts the power at once)")
 }
 
 func TestReleaseOfAnUnknownServer(t *testing.T) {
