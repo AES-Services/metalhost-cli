@@ -242,6 +242,23 @@ func TestContractListNamesTheContract(t *testing.T) {
 	}
 }
 
+// Every command that takes an ISO takes its object key, so the list has to show it.
+func TestISOListShowsTheObjectKey(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Write(&buf, "table", &baremetalv1.ListBareMetalISOsResponse{MaxIsos: 5, Isos: []*baremetalv1.ISOFile{
+		{ObjectKey: "baremetal-isos/orgs/acme/one.iso", Filename: "one.iso", Status: "READY", UploadedAtUnix: time.Now().Add(-2 * time.Hour).Unix()},
+		{ObjectKey: "baremetal-isos/orgs/acme/two.iso", Filename: "two.iso", Status: "FAILED", ErrorMessage: "404 Not Found"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(buf.String(), "\n")
+	for i, want := range []string{"OBJECT_KEY STATUS UPLOADED ERROR_MESSAGE", "baremetal-isos/orgs/acme/one.iso READY 2h ago", "baremetal-isos/orgs/acme/two.iso FAILED - 404 Not Found"} {
+		if got := strings.Join(strings.Fields(lines[i]), " "); got != want {
+			t.Fatalf("line %d is %q, want %q", i, got, want)
+		}
+	}
+}
+
 // A name in listColumns that the message does not have would silently drop its column.
 func TestListColumnsExist(t *testing.T) {
 	for full, names := range listColumns {

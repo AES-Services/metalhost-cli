@@ -307,6 +307,8 @@ var listColumns = map[protoreflect.FullName][]string{
 		"due_date", "kind", "amount_minor", "state", "period_start_date", "period_end_date", "invoice_number",
 	},
 	"aes.baremetal.v1.BurnInCheck": {"name", "passed", "detail"},
+	// The other commands take an ISO by its object key.
+	"aes.baremetal.v1.ISOFile": {"object_key", "status", "uploaded_at_unix", "error_message"},
 	"aes.baremetal.v1.BareMetalHandoverReport": {
 		"category", "description", "reported_at_unix", "resolved", "resolution", "resolution_note",
 	},
