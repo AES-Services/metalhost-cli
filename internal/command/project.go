@@ -337,15 +337,17 @@ func newOrgCommand(opts *rootOptions) *cobra.Command {
 	var orgDelYes bool
 	orgDelete := &cobra.Command{
 		Use:   "delete NAME",
-		Short: "Delete organization",
-		Args:  cobra.ExactArgs(1),
+		Short: "Delete an organization that has no projects",
+		Long: `Delete an organization. It must have no projects: none is deleted for you, and the API refuses while
+it still has one. Delete a project with "metalhost project delete NAME".`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
 				return err
 			}
 			name := qualifyName(args[0], "organizations/")
-			if err := confirmDestructive(cmd, orgDelYes, "Delete organization (and every project within)", name); err != nil {
+			if err := confirmDestructive(cmd, orgDelYes, "Delete organization (it must have no projects; none is deleted for you)", name); err != nil {
 				return err
 			}
 			client, err := ctx.projectClient()

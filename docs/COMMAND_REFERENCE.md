@@ -29,7 +29,7 @@ Not every verb is available for every kind. For example, `network` is list-only 
 
 - `catalog`: `capacity`, `datacenter`, and `pricing`.
 - `health`: API health checks.
-- `project`, `org`: project and organization lifecycle/activity. `project delete` works only on an empty project.
+- `project`, `org`: project and organization lifecycle/activity. `project delete` works only on an empty project, and `org delete` only on an organization without projects.
 - `ops` (`operations`): `list`, `get`, and `wait`.
 - `vm`: virtual-machine lifecycle and VM-specific actions.
 - `storage`: nested disk and file-share commands.

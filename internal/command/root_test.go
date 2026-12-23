@@ -109,3 +109,14 @@ func TestProjectDeleteSaysItHasToBeEmpty(t *testing.T) {
 		t.Fatalf("help:\n%s", help.stdout)
 	}
 }
+
+func TestOrgDeleteSaysItMustHaveNoProjects(t *testing.T) {
+	got := runCLI(t, "n\n", "org", "delete", "acme")
+	if got.code != 1 {
+		t.Fatalf("code %d:\n%s", got.code, got.stderr)
+	}
+	requireText(t, "the question", got.stderr, "it must have no projects", "organizations/acme")
+	if help := runCLI(t, "", "org", "delete", "--help"); !strings.Contains(help.stdout, "metalhost project delete NAME") {
+		t.Fatalf("help:\n%s", help.stdout)
+	}
+}
