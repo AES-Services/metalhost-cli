@@ -1,6 +1,7 @@
 package command
 
 import (
+	"fmt"
 	"time"
 
 	"connectrpc.com/connect"
@@ -161,6 +162,14 @@ func newWalletTopUpCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		// A saved card is charged at once, and the server wants a key for that. It is said before the
+		// request leaves: a process killed while it waits says nothing more.
+		if stripePM != "" {
+			if stripeIdem == "" {
+				stripeIdem = newRequestID()
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Charging the saved card. If you do not see the top-up below, run the same command again with\n  --idempotency-key %s\nIt will not charge the card twice.\n\n", stripeIdem)
+		}
 		resp, err := client.CreateStripeTopUpIntent(cmd.Context(), connect.NewRequest(&walletv1.CreateStripeTopUpIntentRequest{
 			WalletName:        stripeWallet,
 			AmountMinor:       stripeAmount,
@@ -176,8 +185,8 @@ func newWalletTopUpCommand(opts *rootOptions) *cobra.Command {
 	stripe.Flags().StringVar(&stripeWallet, "wallet", "", "wallet resource name (required)")
 	stripe.Flags().Int64Var(&stripeAmount, "amount-minor", 0, "amount in minor units (cents) — required")
 	stripe.Flags().StringVar(&stripeCurrency, "currency", "USD", "USD or USDC")
-	stripe.Flags().StringVar(&stripePM, "payment-method", "", "saved payment method name (optional)")
-	stripe.Flags().StringVar(&stripeIdem, "idempotency-key", "", "client-stamped idempotency key (optional)")
+	stripe.Flags().StringVar(&stripePM, "payment-method", "", "saved payment method to charge now (without it, the card is entered on the payment form)")
+	stripe.Flags().StringVar(&stripeIdem, "idempotency-key", "", "key of an earlier attempt, to finish that one instead of charging the card again (made and printed when left out)")
 	cmd.AddCommand(stripe)
 
 	var cbAmount int64
