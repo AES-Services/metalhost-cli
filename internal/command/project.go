@@ -339,7 +339,8 @@ func newOrgCommand(opts *rootOptions) *cobra.Command {
 		Use:   "delete NAME",
 		Short: "Delete an organization that has no projects",
 		Long: `Delete an organization. It must have no projects: none is deleted for you, and the API refuses while
-it still has one. Delete a project with "metalhost project delete NAME".`,
+it still has one. Delete a project with "metalhost project delete NAME". It is also refused while the
+organization's wallet holds money or is below zero.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
