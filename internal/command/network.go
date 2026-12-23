@@ -42,7 +42,7 @@ func newTenantNetworkCommand(opts *rootOptions) []*cobra.Command {
 
 	var createProject, region, display, subnet, requestID string
 	var netLabelPairs, netAnnotationPairs []string
-	create := &cobra.Command{Use: "create", Short: "Publish a VPC subnet as a network in a datacenter", Long: "Publishes an owned VPC subnet (see `metalhost vpc subnet`) as a network VMs can join in one datacenter. Pass the same --request-id to retry an uncertain create; a new ID creates another network.", RunE: func(cmd *cobra.Command, _ []string) error {
+	create := &cobra.Command{Use: "create", Short: "Publish a VPC subnet as a network in a datacenter", Long: "Publishes an owned VPC subnet (see `metalhost vpc subnet`) as a network VMs can join in one datacenter. The subnet has to be in that datacenter first: attach it with `metalhost vpc subnet attach --wait`. Pass the same --request-id to retry an uncertain create; a new ID creates another network.", RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err

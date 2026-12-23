@@ -83,7 +83,9 @@ var waitPoll = 2 * time.Second
 
 // maybeWait inspects a response for an operation and, when --wait is set, polls
 // the Operations service until the operation reaches a terminal state (or the
-// timeout elapses), returning the final operation to render in its place.
+// timeout elapses), returning the final operation to render in its place. A
+// response that only names its operation beside a resource is rendered itself
+// when the operation succeeded: the resource's name is what the next command needs.
 func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 	if !c.root.wait {
 		return msg, nil
@@ -107,7 +109,12 @@ func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 			return nil, err
 		}
 		switch resp.Msg.GetOperation().GetState() {
-		case opsv1.State_STATE_SUCCEEDED, opsv1.State_STATE_FAILED, opsv1.State_STATE_CANCELLED:
+		case opsv1.State_STATE_SUCCEEDED:
+			if namesOperationBesideResource(msg) {
+				return msg, nil
+			}
+			return resp.Msg, nil
+		case opsv1.State_STATE_FAILED, opsv1.State_STATE_CANCELLED:
 			return resp.Msg, nil
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
@@ -118,7 +125,8 @@ func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 }
 
 // operationName returns the resource name of an operation embedded in a response
-// (an `operation` sub-message) or of an Operation message itself, else "".
+// (an `operation` sub-message or an `operation_name`) or of an Operation message
+// itself, else "".
 func operationName(msg proto.Message) string {
 	m := msg.ProtoReflect()
 	fields := m.Descriptor().Fields()
@@ -131,7 +139,20 @@ func operationName(msg proto.Message) string {
 	if m.Descriptor().FullName() == (&opsv1.Operation{}).ProtoReflect().Descriptor().FullName() {
 		return stringSubField(m, "name")
 	}
-	return ""
+	return stringSubField(m, "operation_name")
+}
+
+func namesOperationBesideResource(msg proto.Message) bool {
+	m := msg.ProtoReflect()
+	if stringSubField(m, "operation_name") == "" {
+		return false
+	}
+	resource := false
+	m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		resource = fd.Kind() == protoreflect.MessageKind
+		return !resource
+	})
+	return resource
 }
 
 func stringSubField(m protoreflect.Message, name string) string {

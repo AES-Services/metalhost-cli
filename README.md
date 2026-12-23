@@ -152,7 +152,7 @@ An envelope document has `kind`, optional `parent`, and `spec`. A bare resource 
 - `yaml` is produced from protobuf JSON semantics.
 - `--quiet`/name output emits only resource names.
 
-`--wait` inspects operation-bearing responses, polls every two seconds, and replaces the original response with the terminal operation. Its default timeout is 10 minutes; `--wait-timeout 0` removes the limit. `metalhost ops wait NAME` is the explicit polling command and defaults to `--timeout 30m`.
+`--wait` inspects operation-bearing responses, polls every two seconds, and replaces the original response with the terminal operation. A response that carries a resource and only the name of its operation, such as that of `vpc create`, `load-balancer create` or `network create`, is printed itself once the operation has succeeded. Its default timeout is 10 minutes; `--wait-timeout 0` removes the limit. `metalhost ops wait NAME` is the explicit polling command and defaults to `--timeout 30m`.
 
 Terminal operation states, including `FAILED` and `CANCELLED`, are rendered as responses; scripts must inspect the operation state. `ops wait` also returns the last operation without an error when its timeout is reached. Transport/RPC errors and the global `--wait` timeout are nonzero.
 

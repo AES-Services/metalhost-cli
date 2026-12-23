@@ -46,7 +46,7 @@ For operation-bearing creates, updates, and deletes:
 result="$(metalhost vm create ... --wait --wait-timeout 15m -o json)"
 ```
 
-`--wait` polls every two seconds. It prints the final operation for `SUCCEEDED`, `FAILED`, or `CANCELLED`; those terminal states do not themselves select the process exit code, so inspect the returned state.
+`--wait` polls every two seconds. It prints the final operation for `SUCCEEDED`, `FAILED`, or `CANCELLED`; those terminal states do not themselves select the process exit code, so inspect the returned state. The networking commands that answer with a resource and the name of an operation (`vpc create`, `network create`, `load-balancer create`, `public-ip reserve`) print that response after a `SUCCEEDED` operation, so a script can read the resource's name. After any other end they print the operation.
 
 `metalhost ops wait NAME --timeout 30m` also prints the last operation and exits successfully when its timeout elapses. If timeout must be an error in a script, enforce it externally or inspect whether the returned state is terminal.
 

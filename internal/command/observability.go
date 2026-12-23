@@ -172,6 +172,13 @@ func observabilityRPC(opts *rootOptions, use, service, method string, write, sec
 			}
 			fmt.Fprintln(cmd.ErrOrStderr(), "Secret saved to the requested private file. Keep it out of source control and CI artifacts.")
 		}
+		if write && opts.wait {
+			result, err := cc.maybeWait(output)
+			if err != nil {
+				return err
+			}
+			return outputfmt.Write(cmd.OutOrStdout(), cc.profile.Format, result)
+		}
 		return outputfmt.Write(cmd.OutOrStdout(), cc.profile.Format, output)
 	}}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "protobuf JSON request file, or - for stdin")
