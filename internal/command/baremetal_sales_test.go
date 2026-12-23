@@ -858,6 +858,12 @@ func TestBareMetalHelpNamesWhatExists(t *testing.T) {
 	order := runSales(t, api, false, "", "order", "--help").stdout
 	requireText(t, "order help", order, "--os-image ubuntu-24-04", "ubuntu-26-04, ubuntu-24-04, ubuntu-22-04 or debian-12", "An order needs\nan SSH key or a setup script")
 	requireText(t, "cancel help", runSales(t, api, false, "", "orders", "cancel", "--help").stdout, "What you paid in advance for it goes back to your wallet.", "A confirmed order is not cancelled here.")
+	requireText(t, "end help", runSales(t, api, false, "", "contract", "end", "--help").stdout,
+		"--yes alone ends nothing", "contract end web-1 --now --yes --acknowledge-amount-minor AMOUNT_CENTS")
+	// A server built to order is sold for 12 months or longer.
+	if preview := runSales(t, api, false, "", "preview", "--help").stdout; !strings.Contains(preview, "--term 12 --part GROUP=CHOICE") || strings.Contains(preview, "--term 1 ") {
+		t.Fatalf("preview help:\n%s", preview)
+	}
 	for line := range strings.Lines(runSales(t, api, false, "", "reinstall", "--help").stdout) {
 		if strings.Contains(line, "--custom-image-url string") {
 			requireText(t, "reinstall help", line, notForCatalogServers)
@@ -1108,8 +1114,9 @@ func TestContractEndSendsWhatWasPreviewed(t *testing.T) {
 		{"declined", true, "n\n", 0, nil, 0, 1, "aborted"},
 		{"yes, nothing owed", false, "", 0, []string{"--now", "--yes"}, 1, 0, "Copy your data first."},
 		{"owed, answered", true, "y\n", 123400, []string{"--now"}, 1, 0, "End the service for web-1 now and owe $1234.00 before tax?"},
-		{"owed, yes alone", true, "", 123400, []string{"--now", "--yes"}, 0, 2, "--acknowledge-amount-minor 123400"},
+		{"owed, yes alone", true, "", 123400, []string{"--now", "--yes"}, 0, 2, "use --yes together with --acknowledge-amount-minor 123400"},
 		{"owed, piped answer", false, "y\n", 123400, []string{"--now"}, 0, 2, "--acknowledge-amount-minor 123400"},
+		{"owed, stated without yes", false, "", 123400, []string{"--now", "--acknowledge-amount-minor", "123400"}, 0, 1, "nothing was changed. To run this without the question, add --yes"},
 		{"owed, stated", false, "", 123400, []string{"--now", "--yes", "--acknowledge-amount-minor", "123400"}, 1, 0, "$1234.00 before tax"},
 		{"owed, another amount stated", false, "", 123400, []string{"--now", "--yes", "--acknowledge-amount-minor", "100"}, 0, 2, "not the $1.00 stated"},
 	} {

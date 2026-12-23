@@ -96,7 +96,17 @@ func confirm(cmd *cobra.Command, yes bool, question string) error {
 	case "y", "yes":
 		return nil
 	}
-	return &exitError{code: exitGeneric, message: "aborted; nothing was changed"}
+	return aborted(cmd)
+}
+
+// aborted stops a command whose question was not answered with yes. Where nobody can answer, it says
+// how to run the command without the question.
+func aborted(cmd *cobra.Command) error {
+	message := "aborted; nothing was changed"
+	if !stdinIsTerminal(cmd) {
+		message += ". To run this without the question, add --yes"
+	}
+	return &exitError{code: exitGeneric, message: message}
 }
 
 // --- Catalog ------------------------------------------------------------------------------
@@ -405,7 +415,7 @@ func bmPreviewCommand(opts *rootOptions) *cobra.Command {
 		Args:  cobra.NoArgs,
 		Example: examples(`
   metalhost baremetal preview --sku SKU --term 12
-  metalhost baremetal preview --sku SKU --term 1 --part cpu=silver --part drives=960gb:2`),
+  metalhost baremetal preview --sku SKU --term 12 --part GROUP=CHOICE --part GROUP=CHOICE:QUANTITY`),
 		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, _ []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
 			project, err := requireProject(cc, "")
 			if err != nil {

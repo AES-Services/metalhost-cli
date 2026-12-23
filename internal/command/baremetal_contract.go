@@ -196,13 +196,16 @@ By default the service ends at the earliest date that costs nothing extra, and t
 yours until then. With --now it ends at once: the server is powered off and disconnected, and
 what remains of the contract may still be owed.
 
-The date, what is owed and what happens to the data are shown before anything is ended. When
-an amount is owed, it takes your answer to the question, or --acknowledge-amount-minor with
-exactly that amount.`,
+The date, what is owed and what happens to the data are shown first, and nothing is ended
+before you answer the question.
+
+A script answers it with --yes. When an amount is owed, --yes alone ends nothing: the script
+also has to state exactly that amount with --acknowledge-amount-minor.`,
 		Args: cobra.ExactArgs(1),
 		Example: examples(`
   metalhost baremetal contract end web-1
-  metalhost baremetal contract end web-1 --now`),
+  metalhost baremetal contract end web-1 --now
+  metalhost baremetal contract end web-1 --now --yes --acknowledge-amount-minor AMOUNT_CENTS`),
 		RunE: withClient(opts, (*commandContext).bareMetalContractClient, func(cmd *cobra.Command, args []string, cc *commandContext, client contractClient) error {
 			contract, err := contractOf(cmd, client, args[0])
 			if err != nil {
@@ -240,7 +243,7 @@ exactly that amount.`,
 			case stated && acknowledged != p.GetAmountOwedMinor():
 				return refuse("nothing was ended: the amount owed is %s, not the %s stated with --acknowledge-amount-minor", owed, output.Money(acknowledged, p.GetCurrency()))
 			case !stated && p.GetAmountOwedMinor() > 0 && (yes || !stdinIsTerminal(cmd)):
-				return refuse("nothing was ended: ending %s now leaves %s owed before tax. To end it without being asked, add --acknowledge-amount-minor %d", server, owed, p.GetAmountOwedMinor())
+				return refuse("nothing was ended: ending %s now leaves %s owed before tax. To end it without the question, use --yes together with --acknowledge-amount-minor %d", server, owed, p.GetAmountOwedMinor())
 			}
 			question := fmt.Sprintf("End the service for %s on %s?", server, p.GetEffectiveDate())
 			switch {
@@ -266,7 +269,7 @@ exactly that amount.`,
 	}
 	cmd.Flags().BoolVar(&now, "now", false, "end at once: the server is powered off, and what remains of the contract may be owed")
 	cmd.Flags().Int64Var(&acknowledged, "acknowledge-amount-minor", 0, "amount in cents you accept to owe; refused unless it is exactly what ending costs")
-	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
+	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt (needs --acknowledge-amount-minor when an amount is owed)")
 	return cmd
 }
 

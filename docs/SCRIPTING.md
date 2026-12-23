@@ -107,7 +107,13 @@ With a key you used before, codes 1 and 2 can be about the order of an earlier r
 
 Keep the key until the command succeeds. The CLI never sends an order twice by itself.
 
-`baremetal contract end NAME --yes` is refused while ending leaves an amount owed, unless `--acknowledge-amount-minor` states exactly that amount.
+## End a server's contract
+
+```sh
+metalhost baremetal contract end web-1 --now --yes --acknowledge-amount-minor AMOUNT_CENTS
+```
+
+`--yes` skips the question. When ending leaves an amount owed, `--acknowledge-amount-minor` also has to state exactly that amount, in cents before tax. Without it nothing is ended: the command shows the amount and exits with status 2. `--acknowledge-amount-minor` without `--yes` ends nothing either, because nobody answers the question (exit status 1).
 
 ## Prompts and timeouts
 
