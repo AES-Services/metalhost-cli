@@ -245,8 +245,8 @@ A resize cannot move the VM to another CPU class: --cpu-class takes the class th
 "metalhost vm get NAME" shows. To change the class, back up the VM and restore the backup into
 a new VM:
 
-  metalhost vm backup create --vm NAME
-  metalhost vm from-backup --snapshot BACKUP --cpu-class CLASS`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+  metalhost vm backup create --vm NAME --display-name BACKUP_NAME
+  metalhost vm from-backup --snapshot BACKUP --cpu-class CLASS --display-name NEW_NAME`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err

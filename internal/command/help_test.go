@@ -1,6 +1,7 @@
 package command
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,5 +38,21 @@ func TestHelpSaysWhatTheServerDoes(t *testing.T) {
 	resize := findCommand(NewRootCommand(), "vm", "resize")
 	if strings.Contains(resize.Short, "class") || !strings.Contains(resize.Long, "vm from-backup --snapshot BACKUP --cpu-class CLASS") {
 		t.Errorf("vm resize: %s\n%s", resize.Short, resize.Long)
+	}
+	// The commands it gives have to work as they are printed.
+	for line := range strings.Lines(resize.Long) {
+		words := strings.Fields(line)
+		if len(words) < 4 || words[0] != "metalhost" {
+			continue
+		}
+		cmd, _, err := NewRootCommand().Find(words[1:])
+		if err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		for flag := range strings.Lines(cmd.Flags().FlagUsages()) {
+			if name := strings.Fields(flag)[0]; strings.Contains(flag, "(required)") && !slices.Contains(words, name) {
+				t.Errorf("%q lacks %s", strings.TrimSpace(line), name)
+			}
+		}
 	}
 }
