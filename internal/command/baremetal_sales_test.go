@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -53,6 +54,7 @@ type salesAPI struct {
 
 	preview   *baremetalv1.PreviewBareMetalOrderResponse
 	previewed *baremetalv1.PreviewBareMetalOrderRequest
+	refusal   error
 	place     func() (*baremetalv1.BareMetalOrder, error)
 	placed    []*baremetalv1.PlaceBareMetalOrderRequest
 	orders    []*baremetalv1.BareMetalOrder
@@ -61,10 +63,11 @@ type salesAPI struct {
 	cancelErr error
 	retried   *baremetalv1.RetryBareMetalOrderPaymentRequest
 
-	savedPrice *baremetalv1.BareMetalBuildQuote
-	readPrice  *baremetalv1.GetBareMetalBuildQuoteRequest
-	deleted    *baremetalv1.DeleteBareMetalBuildQuoteRequest
-	quote      *baremetalv1.BareMetalQuote
+	savedPrice  *baremetalv1.BareMetalBuildQuote
+	savedPrices []*baremetalv1.BareMetalBuildQuote
+	readPrice   *baremetalv1.GetBareMetalBuildQuoteRequest
+	deleted     *baremetalv1.DeleteBareMetalBuildQuoteRequest
+	quote       *baremetalv1.BareMetalQuote
 
 	contract   *baremetalv1.BareMetalCommitment
 	asked      *baremetalv1.GetBareMetalCommitmentRequest
@@ -90,10 +93,14 @@ type salesAPI struct {
 	invoicesFor  *invoicingv1.ListInvoicesRequest
 	console      *baremetalv1.GetBareMetalConsoleURLResponse
 	instance     *baremetalv1.BareMetalInstance
+	released     []string
 }
 
 func (a *salesAPI) PreviewBareMetalOrder(_ context.Context, r *connect.Request[baremetalv1.PreviewBareMetalOrderRequest]) (*connect.Response[baremetalv1.PreviewBareMetalOrderResponse], error) {
 	a.previewed = r.Msg
+	if a.refusal != nil {
+		return nil, a.refusal
+	}
 	return connect.NewResponse(a.preview), nil
 }
 
@@ -134,6 +141,9 @@ func (a *salesAPI) CancelBareMetalOrder(_ context.Context, r *connect.Request[ba
 
 func (a *salesAPI) GetBareMetalCommitment(_ context.Context, r *connect.Request[baremetalv1.GetBareMetalCommitmentRequest]) (*connect.Response[baremetalv1.GetBareMetalCommitmentResponse], error) {
 	a.asked = r.Msg
+	if r.Msg.GetName() != a.contract.GetName() && r.Msg.GetLeaseName() != a.contract.GetLeaseName() {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("no such contract"))
+	}
 	return connect.NewResponse(&baremetalv1.GetBareMetalCommitmentResponse{Commitment: a.contract}), nil
 }
 
@@ -189,6 +199,10 @@ func (a *salesAPI) GetBareMetalBuildQuote(_ context.Context, r *connect.Request[
 	return connect.NewResponse(&baremetalv1.GetBareMetalBuildQuoteResponse{Quote: a.savedPrice}), nil
 }
 
+func (a *salesAPI) ListBareMetalBuildQuotes(context.Context, *connect.Request[baremetalv1.ListBareMetalBuildQuotesRequest]) (*connect.Response[baremetalv1.ListBareMetalBuildQuotesResponse], error) {
+	return connect.NewResponse(&baremetalv1.ListBareMetalBuildQuotesResponse{Quotes: a.savedPrices}), nil
+}
+
 func (a *salesAPI) DeleteBareMetalBuildQuote(_ context.Context, r *connect.Request[baremetalv1.DeleteBareMetalBuildQuoteRequest]) (*connect.Response[baremetalv1.DeleteBareMetalBuildQuoteResponse], error) {
 	a.deleted = r.Msg
 	return connect.NewResponse(&baremetalv1.DeleteBareMetalBuildQuoteResponse{}), nil
@@ -224,7 +238,16 @@ func (a *salesAPI) GetBareMetalConsoleURL(context.Context, *connect.Request[bare
 }
 
 func (a *salesAPI) GetBareMetalInstance(context.Context, *connect.Request[baremetalv1.GetBareMetalInstanceRequest]) (*connect.Response[baremetalv1.GetBareMetalInstanceResponse], error) {
+	if a.instance == nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("not found"))
+	}
 	return connect.NewResponse(&baremetalv1.GetBareMetalInstanceResponse{Instance: a.instance}), nil
+}
+
+// ReleaseBareMetalInstance answers success for a server that does not exist, as the real API does.
+func (a *salesAPI) ReleaseBareMetalInstance(_ context.Context, r *connect.Request[baremetalv1.ReleaseBareMetalInstanceRequest]) (*connect.Response[baremetalv1.ReleaseBareMetalInstanceResponse], error) {
+	a.released = append(a.released, r.Msg.GetName())
+	return connect.NewResponse(&baremetalv1.ReleaseBareMetalInstanceResponse{}), nil
 }
 
 // apiError is an error as the API sends it, with its reason and metadata.
@@ -876,6 +899,31 @@ func TestPreviewShowsPriceAndBlockers(t *testing.T) {
 	requireText(t, "json", got.stdout, `"PAYMENT_METHOD_REQUIRED"`, `"monthlyTotalMinor"`)
 }
 
+// The server's own words for an order without its parts do not say how they are chosen here.
+func TestMissingPartsNamesTheFlag(t *testing.T) {
+	refusal := apiError(t, connect.CodeInvalidArgument, "INVALID_ARGUMENT", "Choose the parts of the server.", map[string]string{"field": "build_selections", "request_id": "req-1"})
+	for name, args := range map[string][]string{
+		"preview": {"preview", "--project", testProject, "--sku", "example-1", "--term", "12"},
+		"order":   orderArgs(),
+	} {
+		api := orderAPI()
+		api.refusal = refusal
+		got := runSales(t, api, false, "", args...)
+		if got.code != 2 || len(api.placed) != 0 {
+			t.Fatalf("%s: code %d, placed %v", name, got.code, api.placed)
+		}
+		requireText(t, name, got.stderr, "Choose the parts of the server. (INVALID_ARGUMENT)", "`metalhost baremetal catalog parts example-1`", "--part GROUP=CHOICE", "Request ID: req-1")
+	}
+
+	// Someone who chose parts knows the flag, and a server without parts must not be told to use it.
+	api := orderAPI()
+	api.refusal = refusal
+	got := runSales(t, api, false, "", "preview", "--project", testProject, "--sku", "example-1", "--term", "12", "--part", "cpu=silver")
+	if got.code != 2 || strings.Contains(got.stderr, "--part") {
+		t.Fatalf("code %d:\n%s", got.code, got.stderr)
+	}
+}
+
 func TestInvalidOrderInputMakesNoRequest(t *testing.T) {
 	for _, extra := range [][]string{
 		{"--sku", "example-1"}, {"--term", "12"}, {"--sku", "example-1", "--term", "12", "--payment", "cash"},
@@ -1010,6 +1058,27 @@ func TestSavedPricesDelete(t *testing.T) {
 	}
 }
 
+func TestSavedPricesList(t *testing.T) {
+	price := func(name, order string, valid time.Duration) *baremetalv1.BareMetalBuildQuote {
+		return &baremetalv1.BareMetalBuildQuote{Name: "bare-metal-build-quotes/" + name, Reference: "QUO-" + name, SkuDisplayName: "Example One", TermMonths: 12, OrderName: order,
+			ValidUntilUnix: time.Now().Add(valid).Unix(), Price: &baremetalv1.BareMetalPriceBreakdown{MonthlyTotalMinor: 45000, Currency: "USD"}}
+	}
+	api := &salesAPI{savedPrices: []*baremetalv1.BareMetalBuildQuote{
+		price("s-1", "", 49*time.Hour), price("s-2", "", -97*time.Hour), price("s-3", "bare-metal-orders/o-1", -97*time.Hour)}}
+	list := []string{"saved-prices", "list", "--org", "acme", "--include-closed"}
+	lines := strings.Split(runSales(t, api, false, "", list...).stdout, "\n")
+	for i, want := range [][]string{{"STATE", "VALID UNTIL"}, {"s-1", "OPEN", "Example One", "12 months", "$450.00", "in 2d"}, {"s-2", "EXPIRED", "4d ago"}, {"s-3", "ORDERED", "o-1"}} {
+		requireText(t, "list", lines[i], want...)
+	}
+	if got := runSales(t, api, false, "", append(list, "-q")...); !strings.HasPrefix(got.stdout, "bare-metal-build-quotes/s-1\n") {
+		t.Fatalf("quiet list:\n%s", got.stdout)
+	}
+	api.savedPrices = nil
+	if got := runSales(t, api, false, "", list...); got.stdout != "No saved prices found.\n" {
+		t.Fatalf("an empty list: %q", got.stdout)
+	}
+}
+
 func contractAPI(owed int64) *salesAPI {
 	return &salesAPI{
 		contract: &baremetalv1.BareMetalCommitment{Name: "bare-metal-commitments/c-1", LeaseName: "bare-metal-instances/web-1", State: baremetalv1.CommitmentState_COMMITMENT_STATE_ACTIVE, Version: 3},
@@ -1123,6 +1192,33 @@ func TestContractEndOfAContractThatIsEnding(t *testing.T) {
 	requireText(t, "stderr", got.stderr, "the contract of web-1 already ends on 2999-12-31", "`metalhost baremetal contract end web-1 --now`")
 	if got = runSales(t, api, true, "y\n", "contract", "end", "web-1", "--now"); got.code != 0 || len(api.ended) != 1 {
 		t.Fatalf("now: code %d, ended %v:\n%s", got.code, api.ended, got.stderr)
+	}
+}
+
+// Only a running contract can be ended, and the state is known before anything is asked.
+func TestContractEndOfAContractThatIsNotRunning(t *testing.T) {
+	for state, lease := range map[baremetalv1.CommitmentState]string{
+		baremetalv1.CommitmentState_COMMITMENT_STATE_NOT_STARTED: "bare-metal-instances/web-1",
+		baremetalv1.CommitmentState_COMMITMENT_STATE_ENDED:       "bare-metal-instances/web-1",
+		baremetalv1.CommitmentState_COMMITMENT_STATE_CANCELLED:   "",
+	} {
+		for _, extra := range [][]string{nil, {"--now", "--yes"}} {
+			api := contractAPI(0)
+			api.contract.State, api.contract.LeaseName = state, lease
+			// By the name that the list shows.
+			got := runSales(t, api, true, "y\n", append([]string{"contract", "end", "c-1"}, extra...)...)
+			if got.code != 2 || len(api.ended) != 0 || strings.Contains(got.stderr, "[y/N]") {
+				t.Fatalf("%s: code %d, ended %v:\n%s", state, got.code, api.ended, got.stderr)
+			}
+			title := "the contract of web-1"
+			if lease == "" {
+				title = "the contract bare-metal-commitments/c-1"
+			}
+			requireText(t, "stderr", got.stderr, "nothing was changed: "+title+" is in state "+strings.TrimPrefix(state.String(), "COMMITMENT_STATE_"))
+		}
+	}
+	if got := runSales(t, contractAPI(0), true, "y\n", "contract", "end", "typo"); got.code != 5 {
+		t.Fatalf("an unknown contract: code %d:\n%s", got.code, got.stderr)
 	}
 }
 

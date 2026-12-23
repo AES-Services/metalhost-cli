@@ -24,19 +24,35 @@ const (
 
 type contractClient = baremetalv1connect.BareMetalContractServiceClient
 
-// contractOf reads a contract by its server (NAME or bare-metal-instances/NAME) or by its own name.
+// contractOf reads a contract by its server (NAME or bare-metal-instances/NAME) or by its own name,
+// in full or as `contract list` shows it.
 func contractOf(cmd *cobra.Command, client contractClient, arg string) (*baremetalv1.BareMetalCommitment, error) {
-	req := &baremetalv1.GetBareMetalCommitmentRequest{}
-	if name := qualifyName(arg, serverPrefix); strings.HasPrefix(name, contractPrefix) {
-		req.Target = &baremetalv1.GetBareMetalCommitmentRequest_Name{Name: name}
-	} else {
-		req.Target = &baremetalv1.GetBareMetalCommitmentRequest_LeaseName{LeaseName: name}
+	read := func(req *baremetalv1.GetBareMetalCommitmentRequest) (*baremetalv1.BareMetalCommitment, error) {
+		resp, err := client.GetBareMetalCommitment(cmd.Context(), connect.NewRequest(req))
+		if err != nil {
+			return nil, err
+		}
+		return resp.Msg.GetCommitment(), nil
 	}
-	resp, err := client.GetBareMetalCommitment(cmd.Context(), connect.NewRequest(req))
-	if err != nil {
-		return nil, err
+	byName := &baremetalv1.GetBareMetalCommitmentRequest{Target: &baremetalv1.GetBareMetalCommitmentRequest_Name{Name: qualifyName(arg, contractPrefix)}}
+	if strings.HasPrefix(arg, contractPrefix) {
+		return read(byName)
 	}
-	return resp.Msg.GetCommitment(), nil
+	contract, err := read(&baremetalv1.GetBareMetalCommitmentRequest{Target: &baremetalv1.GetBareMetalCommitmentRequest_LeaseName{LeaseName: qualifyName(arg, serverPrefix)}})
+	if connect.CodeOf(err) == connect.CodeNotFound && !strings.Contains(arg, "/") {
+		if named, nameErr := read(byName); nameErr == nil {
+			return named, nil
+		}
+	}
+	return contract, err
+}
+
+// contractTitle names a contract by its server, or by itself when it has none.
+func contractTitle(c *baremetalv1.BareMetalCommitment) string {
+	if c.GetLeaseName() == "" {
+		return "the contract " + c.GetName()
+	}
+	return "the contract of " + lastSegment(c.GetLeaseName())
 }
 
 func bmContractCommand(opts *rootOptions) *cobra.Command {
@@ -105,7 +121,7 @@ without owing what remains of it.`,
 			}
 			server := lastSegment(contract.GetLeaseName())
 			if contract.GetState() != baremetalv1.CommitmentState_COMMITMENT_STATE_ENDING {
-				return refuse("nothing was changed: the contract of %s has no coming end to take back", server)
+				return refuse("nothing was changed: %s has no coming end to take back", contractTitle(contract))
 			}
 			switch contract.GetEndKind() {
 			case baremetalv1.EndKind_END_KIND_AT_TERM_END, baremetalv1.EndKind_END_KIND_MONTH_END:
@@ -193,6 +209,11 @@ exactly that amount.`,
 				return err
 			}
 			server := lastSegment(contract.GetLeaseName())
+			switch contract.GetState() {
+			case baremetalv1.CommitmentState_COMMITMENT_STATE_NOT_STARTED, baremetalv1.CommitmentState_COMMITMENT_STATE_ENDED,
+				baremetalv1.CommitmentState_COMMITMENT_STATE_CANCELLED:
+				return refuse("nothing was changed: %s is in state %s, and only a running contract can be ended", contractTitle(contract), output.EnumName(contract.GetState()))
+			}
 			timing := baremetalv1.EndTiming_END_TIMING_EARLIEST_WITHOUT_EXTRA_CHARGE
 			if now {
 				timing = baremetalv1.EndTiming_END_TIMING_NOW

@@ -142,7 +142,11 @@ func primaryListField(m protoreflect.Message) (protoreflect.FieldDescriptor, boo
 func renderList(w io.Writer, m protoreflect.Message, listFD protoreflect.FieldDescriptor, color bool) error {
 	list := m.Get(listFD).List()
 	if list.Len() == 0 {
-		_, err := fmt.Fprintf(w, "No %s found.\n", spaceWords(string(listFD.Name())))
+		title, ok := listTitles[listFD.Message().FullName()]
+		if !ok {
+			title = spaceWords(string(listFD.Name()))
+		}
+		_, err := fmt.Fprintf(w, "No %s found.\n", title)
 		return err
 	}
 
@@ -183,8 +187,8 @@ func WritePairs(w io.Writer, pairs [][2]string) error { return printPairs(w, pai
 // Money formats minor units (cents) the way every table shows them.
 func Money(minor int64, currency string) string { return formatMinor(minor, currency) }
 
-// Age formats a Unix time the way every table shows it.
-func Age(unix int64) string { return humanAge(unix) }
+// Age formats a Unix time for an AGE column, whose header already says that it is past.
+func Age(unix int64) string { return strings.TrimSuffix(When(unix), agoSuffix) }
 
 // EnumName is an enum value the way every table shows it: IN_STOCK for STOCK_STATE_IN_STOCK.
 func EnumName(v protoreflect.Enum) string {
@@ -296,11 +300,8 @@ var listColumns = map[protoreflect.FullName][]string{
 	"aes.baremetal.v1.BareMetalQuoteLine": {
 		"line_no", "sku_display_name", "quantity", "term_months", "server_monthly_minor", "ipv4_monthly_minor", "prepayment_minor",
 	},
-	"aes.baremetal.v1.BareMetalBuildQuote": {
-		"reference", "name", "sku_display_name", "term_months", "price.monthly_total_minor", "valid_until_unix", "order_name",
-	},
 	"aes.baremetal.v1.BareMetalCommitment": {
-		"lease_name", "state", "term_months", "month_to_month", "monthly_price_minor", "term_end_date", "end_effective_date",
+		"name", "lease_name", "state", "term_months", "month_to_month", "monthly_price_minor", "term_end_date", "end_effective_date",
 	},
 	"aes.baremetal.v1.BareMetalScheduleLine": {
 		"due_date", "kind", "amount_minor", "state", "period_start_date", "period_end_date", "invoice_number",
@@ -315,6 +316,12 @@ var listColumns = map[protoreflect.FullName][]string{
 	"aes.invoicing.v1.InvoiceLine": {
 		"description", "service_period_start_date", "service_period_end_date", "amount_minor", "tax_minor",
 	},
+}
+
+// listTitles names results by the CLI's word for them, where the field that holds them has another.
+var listTitles = map[protoreflect.FullName]string{
+	"aes.baremetal.v1.BareMetalBuildQuote": "saved prices",
+	"aes.baremetal.v1.BareMetalCommitment": "contracts",
 }
 
 // column is one table column: a field, or the path to a field of a nested message.
@@ -473,8 +480,10 @@ func formatValue(m protoreflect.Message, fd protoreflect.FieldDescriptor) string
 	name := string(fd.Name())
 	v := m.Get(fd)
 	switch {
+	case isTimeField(fd) && columnHeader(fd) == "AGE":
+		return Age(v.Int())
 	case isTimeField(fd):
-		return humanAge(v.Int())
+		return When(v.Int())
 	case strings.HasSuffix(name, "_minor"):
 		return formatMinor(v.Int(), siblingCurrency(m))
 	case name == "name":
@@ -491,7 +500,7 @@ func formatDetail(m protoreflect.Message, fd protoreflect.FieldDescriptor) strin
 	v := m.Get(fd)
 	switch {
 	case isTimeField(fd):
-		return humanAge(v.Int())
+		return When(v.Int())
 	case strings.HasSuffix(name, "_minor"):
 		return formatMinor(v.Int(), siblingCurrency(m))
 	}
@@ -583,18 +592,20 @@ func shortName(full string) string {
 	return full
 }
 
-// formatTimestamp humanizes a google.protobuf.Timestamp to a relative age (e.g. "3h").
+// formatTimestamp humanizes a google.protobuf.Timestamp to a relative age (e.g. "3h ago").
 func formatTimestamp(ts protoreflect.Message) string {
 	secFD := ts.Descriptor().Fields().ByName("seconds")
 	if secFD == nil {
 		return "-"
 	}
-	return humanAge(ts.Get(secFD).Int())
+	return When(ts.Get(secFD).Int())
 }
 
-// humanAge is how long ago a time was ("3h"), or how far ahead it is ("in 3h"): a deadline that
-// has passed must not read like one that has not.
-func humanAge(unix int64) string {
+const agoSuffix = " ago"
+
+// When is how long ago a time was ("3h ago"), or how far ahead it is ("in 3h"): a deadline that has
+// passed must not read like one that has not.
+func When(unix int64) string {
 	if unix <= 0 {
 		return "-"
 	}
@@ -603,7 +614,7 @@ func humanAge(unix int64) string {
 		return "in " + spanText(-d)
 	}
 	// Less than a minute ahead is the difference between two clocks.
-	return spanText(max(d, 0))
+	return spanText(max(d, 0)) + agoSuffix
 }
 
 func spanText(d time.Duration) string {

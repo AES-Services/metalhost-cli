@@ -192,15 +192,15 @@ func TestTimesSayWhichSideOfNowTheyAreOn(t *testing.T) {
 		offset time.Duration
 		want   string
 	}{
-		{-3*time.Hour - time.Minute, "3h"},
+		{-3*time.Hour - time.Minute, "3h ago"},
 		{3*time.Hour + time.Minute, "in 3h"},
-		{30 * time.Second, "0s"}, // two clocks that differ, not a deadline
+		{30 * time.Second, "0s ago"}, // two clocks that differ, not a deadline
 	} {
-		if got := Age(time.Now().Add(tc.offset).Unix()); got != tc.want {
+		if got := When(time.Now().Add(tc.offset).Unix()); got != tc.want {
 			t.Errorf("%v from now: %q, want %q", tc.offset, got, tc.want)
 		}
 	}
-	if got := Age(0); got != "-" {
+	if got := When(0); got != "-" {
 		t.Errorf("no time: %q", got)
 	}
 	// Any *_unix time, whatever the word before it.
@@ -211,6 +211,34 @@ func TestTimesSayWhichSideOfNowTheyAreOn(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "in 2d") {
 		t.Fatalf("quote list:\n%s", buf.String())
+	}
+	// An AGE column says it in its header.
+	buf.Reset()
+	key := &computev1.SSHKey{Name: "projects/p/ssh-keys/k", CreateTimeUnix: time.Now().Add(-49 * time.Hour).Unix()}
+	if err := Write(&buf, "table", &computev1.ListSSHKeysResponse{SshKeys: []*computev1.SSHKey{key}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "AGE") || !strings.HasSuffix(buf.String(), " 2d\n") {
+		t.Fatalf("key list:\n%s", buf.String())
+	}
+}
+
+// Contracts without a server, such as cancelled ones, are told apart by their own names.
+func TestContractListNamesTheContract(t *testing.T) {
+	var buf bytes.Buffer
+	contracts := []*baremetalv1.BareMetalCommitment{
+		{Name: "bare-metal-commitments/c-1", LeaseName: "bare-metal-instances/web-1", State: baremetalv1.CommitmentState_COMMITMENT_STATE_ACTIVE},
+		{Name: "bare-metal-commitments/c-2", State: baremetalv1.CommitmentState_COMMITMENT_STATE_CANCELLED}}
+	if err := Write(&buf, "table", &baremetalv1.ListBareMetalCommitmentsResponse{Commitments: contracts}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(buf.String(), "\n")
+	if !strings.HasPrefix(lines[0], "NAME ") || !strings.HasPrefix(lines[1], "c-1 ") || !strings.HasPrefix(lines[2], "c-2 ") || !strings.Contains(lines[2], "CANCELLED") {
+		t.Fatalf("contract list:\n%s", buf.String())
+	}
+	buf.Reset()
+	if err := Write(&buf, "table", &baremetalv1.ListBareMetalCommitmentsResponse{}); err != nil || buf.String() != "No contracts found.\n" {
+		t.Fatalf("an empty list: %q, %v", buf.String(), err)
 	}
 }
 

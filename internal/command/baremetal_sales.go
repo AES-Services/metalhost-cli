@@ -384,6 +384,17 @@ func parseParts(raw []string) ([]*baremetalv1.BareMetalBuildSelection, error) {
 	return out, nil
 }
 
+// missingParts adds to the refusal of a server without its parts how they are chosen here.
+func missingParts(err error, req *baremetalv1.PreviewBareMetalOrderRequest) error {
+	info, _ := errorInfoOf(err)
+	if info.Metadata["field"] != "build_selections" || len(req.GetBuildSelections()) > 0 {
+		return err
+	}
+	return &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: fmt.Sprintf(
+		"%s (%s)\nThis server is built to order. See its parts with `metalhost baremetal catalog parts %s`, then add --part GROUP=CHOICE for each one you choose.",
+		errorText(err), info.Reason, lastSegment(req.GetSkuName()))}
+}
+
 // --- Preview ------------------------------------------------------------------------------
 
 func bmPreviewCommand(opts *rootOptions) *cobra.Command {
@@ -406,7 +417,7 @@ func bmPreviewCommand(opts *rootOptions) *cobra.Command {
 			}
 			resp, err := client.PreviewBareMetalOrder(cmd.Context(), connect.NewRequest(req))
 			if err != nil {
-				return err
+				return missingParts(err, req)
 			}
 			if !cc.tableFormat() {
 				return cc.write(resp.Msg)
@@ -720,7 +731,7 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 	previewReq.Server = server
 	resp, err := client.PreviewBareMetalOrder(cmd.Context(), connect.NewRequest(previewReq))
 	if err != nil {
-		return err
+		return missingParts(err, previewReq)
 	}
 	preview, price := resp.Msg, resp.Msg.GetPrice()
 	if err := writeOrderSummary(stderr, preview, f.setupPairs(server)); err != nil {
@@ -1225,6 +1236,18 @@ func appPage(endpoint, organization, path string) string {
 	return fmt.Sprintf("%s/o/%s/%s", app, lastSegment(organization), path)
 }
 
+// savedPriceState says whether a saved price can still be ordered. The API sends no state for one.
+func savedPriceState(p *baremetalv1.BareMetalBuildQuote) string {
+	switch {
+	case p.GetOrderName() != "":
+		return "ORDERED"
+	case time.Now().Unix() >= p.GetValidUntilUnix():
+		return "EXPIRED"
+	default:
+		return "OPEN"
+	}
+}
+
 func bmSavedPricesCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "saved-prices", Short: "Servers you configured and saved at a held price"}
 
@@ -1238,9 +1261,20 @@ func bmSavedPricesCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return doList(cmd, cc, client.ListBareMetalBuildQuotes, &baremetalv1.ListBareMetalBuildQuotesRequest{
+			page, err := invokeList(cmd, client.ListBareMetalBuildQuotes, &baremetalv1.ListBareMetalBuildQuotesRequest{
 				OrganizationName: org, IncludeClosed: closed, PageSize: effectivePageSize(pages), PageToken: pages.pageToken,
 			}, pages.all)
+			if err != nil {
+				return err
+			}
+			var rows [][]string
+			for _, p := range page.(*baremetalv1.ListBareMetalBuildQuotesResponse).GetQuotes() {
+				rows = append(rows, []string{
+					p.GetReference(), lastSegment(p.GetName()), savedPriceState(p), p.GetSkuDisplayName(), termText(p.GetTermMonths()),
+					output.Money(p.GetPrice().GetMonthlyTotalMinor(), p.GetPrice().GetCurrency()), output.When(p.GetValidUntilUnix()), lastSegment(p.GetOrderName()),
+				})
+			}
+			return cc.writeRows(page, []string{"REFERENCE", "NAME", "STATE", "SERVER", "CONTRACT", "MONTHLY", "VALID UNTIL", "ORDER"}, rows)
 		}),
 	}
 	addPageFlags(list, &pages)
