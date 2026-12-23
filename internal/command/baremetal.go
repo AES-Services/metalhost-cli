@@ -323,7 +323,7 @@ stored setup script runs again, unless you give another one or --remove-user-dat
 			return ctx.write(unwrapSingleResource(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&osImage, "os-image", "", "new catalog image id, e.g. ubuntu-24-04 (empty keeps the current image)")
+	cmd.Flags().StringVar(&osImage, "os-image", "", "image id of the new operating system, like debian-12 for Debian 12 (empty keeps the current one). The reinstall page of the web app shows the systems on offer")
 	cmd.Flags().StringVar(&customImageURL, "custom-image-url", "", "direct image URL (overrides --os-image; "+notForCatalogServers+")")
 	cmd.Flags().StringVar(&hostname, "hostname", "", "cloud-init hostname override")
 	cmd.Flags().StringVar(&linuxUser, "user", "", "cloud-init login username override")

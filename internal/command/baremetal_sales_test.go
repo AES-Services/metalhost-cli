@@ -862,7 +862,7 @@ func TestBareMetalHelpNamesWhatExists(t *testing.T) {
 	help := runSales(t, api, false, "", "--help").stdout
 	requireText(t, "help", help, "--os-image ubuntu-24-04", "--ssh-key-name")
 	order := runSales(t, api, false, "", "order", "--help").stdout
-	requireText(t, "order help", order, "--os-image ubuntu-24-04", "ubuntu-26-04, ubuntu-24-04, ubuntu-22-04 or debian-12", "An order needs\nan SSH key or a setup script")
+	requireText(t, "order help", order, "--os-image ubuntu-24-04", "like debian-12 for Debian 12", "An order needs\nan SSH key or a setup script")
 	requireText(t, "cancel help", runSales(t, api, false, "", "orders", "cancel", "--help").stdout, "What you paid in advance for it goes back to your wallet.", "A confirmed order is not cancelled here.")
 	requireText(t, "end help", runSales(t, api, false, "", "contract", "end", "--help").stdout,
 		"--yes alone ends nothing", "contract end web-1 --now --yes --acknowledge-amount-minor AMOUNT_CENTS")

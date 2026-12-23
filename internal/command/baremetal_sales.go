@@ -674,7 +674,7 @@ not; it never orders twice.`,
 	}
 	f.addFlags(cmd)
 	fl := cmd.Flags()
-	fl.StringVar(&f.osImage, "os-image", defaultOSImage, "operating system to install: ubuntu-26-04, ubuntu-24-04, ubuntu-22-04 or debian-12")
+	fl.StringVar(&f.osImage, "os-image", defaultOSImage, "image id of the operating system to install, like debian-12 for Debian 12. The order page of the web app shows the systems on offer")
 	fl.StringVar(&f.hostname, "hostname", "", "cloud-init hostname")
 	fl.StringVar(&f.user, "user", defaultLoginUser, "login user to create")
 	fl.StringSliceVar(&f.sshKeyNames, "ssh-key-name", nil, "SSH key of the project that may log in, by its name from metalhost get ssh-key (repeatable; required without --user-data-file)")

@@ -32,6 +32,7 @@ Not every verb is available for every kind. For example, `network` is list-only 
 - `project`, `org`: project and organization lifecycle/activity. `project delete` works only on an empty project, and `org delete` only on an organization without projects.
 - `ops` (`operations`): `list`, `get`, and `wait`.
 - `vm`: virtual-machine lifecycle and VM-specific actions.
+  - `vm resize` changes the vCPUs and RAM. A VM keeps its CPU class; to change that, back it up and restore the backup with `vm from-backup --cpu-class`.
   - `vm apply -f FILE` creates a VM from a manifest. A VM that is paid for in advance is bought once for each `metadata.name` in a project; see [Scripting](SCRIPTING.md#create-a-vm-from-a-manifest).
 - `storage`: nested disk and file-share commands.
 - `disk`: top-level disk shortcut and disk actions.
@@ -45,7 +46,7 @@ Not every verb is available for every kind. For example, `network` is list-only 
 - `firewall`: firewall rules, including deny rules, priorities and port forwarding (`--forward-public-ip`, `--port PUBLIC:VM/tcp`).
 - `baremetal`: servers you order from the catalog.
   - Buying: `catalog list|get|parts`, `preview`, `order`, `orders list|get|cancel|pay`, `quotes list|get`, `saved-prices list|get|delete`. Quotes are accepted in the web app.
-  - `order --os-image` takes `ubuntu-26-04` (the default), `ubuntu-24-04`, `ubuntu-22-04` or `debian-12`. An order needs `--ssh-key-name` or `--user-data-file`.
+  - `order --os-image` takes the image id of an operating system, such as `debian-12` for Debian 12; the default is `ubuntu-26-04`. The order page of the web app shows the systems on offer. An order needs `--ssh-key-name` or `--user-data-file`.
   - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. `end` and `keep` show what follows and ask first. For servers without a contract: `autorenew-off`, `renew`, `release`.
   - Operating: `list`, `get`, `power`, `reinstall`, `console`, and `inventory` (the published fleet).
   - `reinstall` keeps what you leave out, and a stored setup script runs again. Give another one with `--user-data TEXT` or `--user-data-file FILE`, or delete it with `--remove-user-data`.

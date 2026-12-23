@@ -210,7 +210,7 @@ func newVMCommands(opts *rootOptions) []*cobra.Command {
 	create.Flags().BoolVar(&sudo, "sudo", true, "grant the user passwordless sudo")
 	create.Flags().StringVar(&sshKey, "ssh-key", "", "OpenSSH public key line (inline; alternative to --ssh-key-name)")
 	create.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s), e.g. projects/p/ssh-keys/laptop (repeatable)")
-	create.Flags().StringVar(&userData, "user-data", "", "cloud-init user-data (#cloud-config YAML); when set, owns user creation")
+	create.Flags().StringVar(&userData, "user-data", "", "cloud-init user-data, as the text itself (#cloud-config YAML). The login user from --user is added to it when it has a password or an SSH key; a MIME multipart document cannot be combined with one")
 	create.Flags().StringVar(&billingModeRaw, "billing-mode", "", "BILLING_MODE_HOURLY (default), BILLING_MODE_MONTHLY_1, monthly-3, monthly-6, monthly-12")
 	create.Flags().BoolVar(&autorenew, "autorenew", false, "auto-renew prepaid monthly term (ignored for hourly billing)")
 	create.Flags().StringSliceVar(&labelPairs, "label", nil, "labels as key=value (repeatable)")
@@ -239,7 +239,14 @@ func vmResizeCommand(opts *rootOptions) *cobra.Command {
 		vcpus, ramGib int32
 		cpuClass      string
 	)
-	cmd := &cobra.Command{Use: "resize NAME", Short: "Resize a VM (change vCPU/RAM/CPU class)", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "resize NAME", Short: "Change the vCPUs and RAM of a VM", Long: `Change the vCPUs and RAM of a VM.
+
+A resize cannot move the VM to another CPU class: --cpu-class takes the class that
+"metalhost vm get NAME" shows. To change the class, back up the VM and restore the backup into
+a new VM:
+
+  metalhost vm backup create --vm NAME
+  metalhost vm from-backup --snapshot BACKUP --cpu-class CLASS`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
@@ -264,7 +271,7 @@ func vmResizeCommand(opts *rootOptions) *cobra.Command {
 	}}
 	cmd.Flags().Int32Var(&vcpus, "vcpus", 0, "new vCPU count (required)")
 	cmd.Flags().Int32Var(&ramGib, "ram-gib", 0, "new RAM GiB (required)")
-	cmd.Flags().StringVar(&cpuClass, "cpu-class", "", "new CPU class, e.g. cascadelake (required)")
+	cmd.Flags().StringVar(&cpuClass, "cpu-class", "", "CPU class that the VM has now (required)")
 	return cmd
 }
 
