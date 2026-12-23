@@ -78,6 +78,9 @@ func doList[Req, Resp any](cmd *cobra.Command, cc *commandContext, method unaryM
 
 // ── --wait: poll the returned operation to a terminal state ─────────────────
 
+// waitPoll is how long to wait before asking again. A variable so tests need not wait.
+var waitPoll = 2 * time.Second
+
 // maybeWait inspects a response for an operation and, when --wait is set, polls
 // the Operations service until the operation reaches a terminal state (or the
 // timeout elapses), returning the final operation to render in its place.
@@ -110,7 +113,7 @@ func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return resp.Msg, fmt.Errorf("timed out after %s waiting for %s", c.root.waitTimeout, name)
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(waitPoll)
 	}
 }
 

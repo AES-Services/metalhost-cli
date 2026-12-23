@@ -23,20 +23,20 @@ vm ssh-key disk file-share network baremetal webhook project
 vpc public-ip load-balancer security-group
 ```
 
-Not every verb is available for every kind. For example, `network` is list-only in the unified registry, `baremetal` has no unified delete, and the four networking kinds on the second line support `get`/`describe` only: their deletes need a request ID and expected version, so use their own command groups. Service-specific trees expose additional actions.
+Not every verb is available for every kind. For example, `network` is list-only in the unified registry (delete one with `metalhost network delete`), `baremetal` has no unified delete, and the four networking kinds on the second line support `get`/`describe` only: their deletes need a request ID and expected version, so use their own command groups. Service-specific trees expose additional actions.
 
 ## Service command groups
 
 - `catalog`: `capacity`, `datacenter`, and `pricing`.
 - `health`: API health checks.
-- `project`, `org`: project and organization lifecycle/activity.
+- `project`, `org`: project and organization lifecycle/activity. `project delete` works only on an empty project.
 - `ops` (`operations`): `list`, `get`, and `wait`.
 - `vm`: virtual-machine lifecycle and VM-specific actions.
 - `storage`: nested disk and file-share commands.
 - `disk`: top-level disk shortcut and disk actions.
 - `file-share`: top-level file-share shortcut.
 - `vpc`: VPCs (`list`, `get`, `create`, `update`, `delete`, `detach-datacenter`) and `vpc subnet` (`list`, `get`, `create`, `update`, `delete`, `attach`).
-- `network`: networks VMs join. `network create --subnet` publishes a VPC subnet in a datacenter.
+- `network`: networks VMs join. `network create --subnet` publishes a VPC subnet in a datacenter. `network delete NAME` takes the VPC out of that datacenter, waits for that, and deletes the subnet and the VPC when nothing else uses them. If it stops halfway, it prints the command that goes on.
 - `public-ip`: `list`, `get`, `reserve`, `attach`, `detach`, `release`.
 - `load-balancer`: `list`, `get`, `create`, `update`, `delete`.
 - `security-group`: `list`, `get`, `create`, `update`, `delete`, `add-vm`, `remove-vm`.

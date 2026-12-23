@@ -198,15 +198,18 @@ func newProjectDeleteCommand(opts *rootOptions) *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "delete NAME",
-		Short: "Delete project",
-		Args:  cobra.ExactArgs(1),
+		Short: "Delete an empty project",
+		Long: `Delete a project. It has to be empty: nothing in it is deleted for you, and the API refuses while
+it still holds servers, VMs, disks, snapshots, file shares, public IPs or networks. Delete a network
+with "metalhost network delete NAME".`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
 				return err
 			}
 			name := qualifyName(args[0], "projects/")
-			if err := confirmDestructive(cmd, yes, "Delete project (and all resources within)", name); err != nil {
+			if err := confirmDestructive(cmd, yes, "Delete project (it has to be empty; nothing in it is deleted for you)", name); err != nil {
 				return err
 			}
 			client, err := ctx.projectClient()

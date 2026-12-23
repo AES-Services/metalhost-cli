@@ -146,6 +146,28 @@ func fileShareNameCompleter(opts *rootOptions) completionFunc {
 	})
 }
 
+func networkNameCompleter(opts *rootOptions) completionFunc {
+	return resourceNameCompleter(opts, func(ctx context.Context, cc *commandContext) ([]string, error) {
+		project, err := requireProject(cc, "")
+		if err != nil {
+			return nil, err
+		}
+		client, err := cc.networkClient()
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.ListNetworks(ctx, connect.NewRequest(&networkv1.ListNetworksRequest{ProjectName: project, PageSize: 100}))
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(resp.Msg.GetNetworks()))
+		for _, n := range resp.Msg.GetNetworks() {
+			names = append(names, n.GetName())
+		}
+		return names, nil
+	})
+}
+
 func firewallNameCompleter(opts *rootOptions) completionFunc {
 	return resourceNameCompleter(opts, func(ctx context.Context, cc *commandContext) ([]string, error) {
 		client, err := cc.networkClient()

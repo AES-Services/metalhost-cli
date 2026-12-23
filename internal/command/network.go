@@ -15,6 +15,7 @@ import (
 func newNetworkCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "network", Aliases: []string{"networks"}, Short: "Manage tenant networks"}
 	cmd.AddCommand(newTenantNetworkCommand(opts)...)
+	attachNameCompleter(cmd, networkNameCompleter(opts))
 	return cmd
 }
 
@@ -86,7 +87,7 @@ func newTenantNetworkCommand(opts *rootOptions) []*cobra.Command {
 	create.Flags().StringSliceVar(&netLabelPairs, "label", nil, "labels as key=value (repeatable)")
 	create.Flags().StringSliceVar(&netAnnotationPairs, "annotation", nil, "annotations as key=value (repeatable)")
 
-	return []*cobra.Command{list, create}
+	return []*cobra.Command{list, create, newNetworkDeleteCommand(opts)}
 }
 
 func newFirewallCommand(opts *rootOptions) *cobra.Command {

@@ -97,3 +97,15 @@ func TestPublicCommandSurface(t *testing.T) {
 		t.Fatal("public CLI must not expose admin commands")
 	}
 }
+
+// The API deletes only an empty project, so the question must not promise that what is in it goes too.
+func TestProjectDeleteSaysItHasToBeEmpty(t *testing.T) {
+	got := runCLI(t, "n\n", "project", "delete", "demo")
+	if got.code != 1 {
+		t.Fatalf("code %d:\n%s", got.code, got.stderr)
+	}
+	requireText(t, "the question", got.stderr, "it has to be empty", "projects/demo")
+	if help := runCLI(t, "", "project", "delete", "--help"); !strings.Contains(help.stdout, "metalhost network delete NAME") {
+		t.Fatalf("help:\n%s", help.stdout)
+	}
+}
