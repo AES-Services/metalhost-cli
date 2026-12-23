@@ -47,6 +47,7 @@ Not every verb is available for every kind. For example, `network` is list-only 
   - `order --os-image` takes `ubuntu-26-04` (the default), `ubuntu-24-04`, `ubuntu-22-04` or `debian-12`. An order needs `--ssh-key-name` or `--user-data-file`.
   - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. `end` and `keep` show what follows and ask first. For servers without a contract: `autorenew-off`, `renew`, `release`.
   - Operating: `list`, `get`, `power`, `reinstall`, `console`, and `inventory` (the published fleet).
+  - `reinstall` keeps what you leave out, and a stored setup script runs again. Give another one with `--user-data TEXT` or `--user-data-file FILE`, or delete it with `--remove-user-data`.
   - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog.
   - `offers`, `quote` and `order --host` leased one named host. They are no longer available and exit with status 2.
 - `wallet`: accounts, wallets, top-ups, payments, invoices, and usage.

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1/baremetalv1connect"
 )
 
 // newBareMetalCommand exposes the full bare-metal lifecycle: order a server from the catalog and
@@ -269,25 +270,41 @@ func bmPowerCommand(opts *rootOptions) *cobra.Command {
 
 func bmReinstallCommand(opts *rootOptions) *cobra.Command {
 	var (
-		osImage, customImageURL, hostname, linuxUser, userData string
-		sshKeyNames                                            []string
-		yes                                                    bool
+		osImage, customImageURL, hostname, linuxUser, userData, userDataFile string
+		sshKeyNames                                                          []string
+		removeUserData, yes                                                  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "reinstall NAME",
 		Short: "Reinstall the OS on a lease (wipes the OS disk)",
-		Args:  cobra.ExactArgs(1),
+		Long: `Reinstall the operating system of a server. This wipes the disk it is installed on.
+
+What you leave out stays as it was: the operating system, hostname, login user and SSH keys. A
+stored setup script runs again, unless you give another one or --remove-user-data.`,
+		Args: cobra.ExactArgs(1),
+		Example: examples(`
+  metalhost baremetal reinstall web-1
+  metalhost baremetal reinstall web-1 --os-image debian-12 --user debian --ssh-key-name laptop`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
 				return err
 			}
-			name := qualifyName(args[0], "bare-metal-instances/")
-			if err := confirmDestructive(cmd, yes, "Reinstall (wipes the OS disk on)", name); err != nil {
-				return err
+			if cmd.Flags().Changed("user-data-file") {
+				if userData, err = readSetupScript(userDataFile, "changed"); err != nil {
+					return err
+				}
 			}
 			client, err := ctx.bareMetalClient()
 			if err != nil {
+				return err
+			}
+			name := qualifyName(args[0], "bare-metal-instances/")
+			keys, err := reinstallSSHKeys(cmd, client, name, sshKeyNames)
+			if err != nil {
+				return err
+			}
+			if err := confirmDestructive(cmd, yes, "Reinstall (wipes the OS disk on)", name); err != nil {
 				return err
 			}
 			resp, err := client.ReinstallBareMetal(cmd.Context(), connect.NewRequest(&baremetalv1.ReinstallBareMetalRequest{
@@ -296,8 +313,9 @@ func bmReinstallCommand(opts *rootOptions) *cobra.Command {
 				CustomImageUrl: customImageURL,
 				Hostname:       hostname,
 				LinuxUsername:  linuxUser,
-				SshKeyNames:    sshKeyNames,
+				SshKeyNames:    keys,
 				UserData:       userData,
+				RemoveUserData: removeUserData,
 			}))
 			if err != nil {
 				return err
@@ -309,10 +327,33 @@ func bmReinstallCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&customImageURL, "custom-image-url", "", "direct image URL (overrides --os-image; "+notForCatalogServers+")")
 	cmd.Flags().StringVar(&hostname, "hostname", "", "cloud-init hostname override")
 	cmd.Flags().StringVar(&linuxUser, "user", "", "cloud-init login username override")
-	cmd.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s) (repeatable)")
-	cmd.Flags().StringVar(&userData, "user-data", "", "cloud-init user-data override (#cloud-config YAML)")
+	cmd.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "SSH key of the server's project that may log in, by its name from metalhost get ssh-key (repeatable)")
+	cmd.Flags().StringVar(&userData, "user-data", "", "new setup script (cloud-init user data), as the text itself")
+	cmd.Flags().StringVar(&userDataFile, "user-data-file", "", "file with a new setup script (cloud-init user data)")
+	cmd.Flags().BoolVar(&removeUserData, "remove-user-data", false, "delete the stored setup script, so that this reinstall and later ones run none")
+	cmd.MarkFlagsMutuallyExclusive("user-data", "user-data-file", "remove-user-data")
 	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
 	return cmd
+}
+
+// reinstallSSHKeys completes the names of the SSH keys for a reinstall. A name without its project is
+// of the server's own one, which need not be the active one, so the server is read for it.
+func reinstallSSHKeys(cmd *cobra.Command, client baremetalv1connect.BareMetalServiceClient, server string, names []string) ([]string, error) {
+	project := ""
+	for _, name := range names {
+		switch {
+		case strings.TrimSpace(name) == "":
+			// Left out, the server would be reinstalled with the keys it has.
+			return nil, refuse("nothing was changed: --ssh-key-name was given an empty name")
+		case project == "" && !strings.Contains(name, "/"):
+			resp, err := client.GetBareMetalInstance(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalInstanceRequest{Name: server}))
+			if err != nil {
+				return nil, err
+			}
+			project = resp.Msg.GetInstance().GetProjectName()
+		}
+	}
+	return qualifySSHKeys(names, project), nil
 }
 
 func bmConsoleCommand(opts *rootOptions) *cobra.Command {

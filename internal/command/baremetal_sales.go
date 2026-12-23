@@ -781,26 +781,43 @@ func (f *orderFlags) serverConfig(name, project string) (*baremetalv1.BareMetalS
 		OsImage: strings.TrimSpace(defaultString(f.osImage, defaultOSImage)), Hostname: strings.TrimSpace(f.hostname),
 		LinuxUsername: strings.TrimSpace(defaultString(f.user, defaultLoginUser)),
 	}
-	for _, key := range f.sshKeyNames {
-		// `get ssh-key` shows a key without its project, and an order takes only its own project's keys.
-		if key = qualifyName(key, strings.TrimSpace(project)+"/ssh-keys/"); key != "" {
-			server.SshKeyNames = append(server.SshKeyNames, key)
-		}
-	}
+	server.SshKeyNames = qualifySSHKeys(f.sshKeyNames, project)
 	if f.userDataFile != "" {
-		script, err := os.ReadFile(f.userDataFile)
+		script, err := readSetupScript(f.userDataFile, "ordered")
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(string(script)) == "" {
-			return nil, refuse("nothing was ordered: the setup script %s is empty", f.userDataFile)
-		}
-		server.UserData = string(script)
+		server.UserData = script
 	}
 	if len(server.SshKeyNames) == 0 && server.UserData == "" && !noOS(server) {
 		return nil, refuse("nothing was ordered: choose at least one SSH key with --ssh-key-name (`metalhost get ssh-key` lists them). Without a key or a setup script (--user-data-file) nobody could sign in to the server")
 	}
 	return server, nil
+}
+
+// qualifySSHKeys completes SSH key names with the project of their server, which is the only one whose
+// keys it takes: `get ssh-key` shows a key without it. Empty names are left out.
+func qualifySSHKeys(names []string, project string) []string {
+	var out []string
+	for _, name := range names {
+		if name = qualifyName(name, strings.TrimSpace(project)+"/ssh-keys/"); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// readSetupScript reads a file with cloud-init user data. An empty one is refused, because the API
+// takes it for no script. done is what then was not done, for the message.
+func readSetupScript(path, done string) (string, error) {
+	script, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(string(script)) == "" {
+		return "", refuse("nothing was %s: the setup script %s is empty", done, path)
+	}
+	return string(script), nil
 }
 
 // noOS reports a server ordered without an operating system: there is nobody to give access to yet.

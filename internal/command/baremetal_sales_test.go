@@ -94,6 +94,7 @@ type salesAPI struct {
 	console      *baremetalv1.GetBareMetalConsoleURLResponse
 	instance     *baremetalv1.BareMetalInstance
 	released     []string
+	reinstalled  []*baremetalv1.ReinstallBareMetalRequest
 }
 
 func (a *salesAPI) PreviewBareMetalOrder(_ context.Context, r *connect.Request[baremetalv1.PreviewBareMetalOrderRequest]) (*connect.Response[baremetalv1.PreviewBareMetalOrderResponse], error) {
@@ -248,6 +249,11 @@ func (a *salesAPI) GetBareMetalInstance(context.Context, *connect.Request[bareme
 func (a *salesAPI) ReleaseBareMetalInstance(_ context.Context, r *connect.Request[baremetalv1.ReleaseBareMetalInstanceRequest]) (*connect.Response[baremetalv1.ReleaseBareMetalInstanceResponse], error) {
 	a.released = append(a.released, r.Msg.GetName())
 	return connect.NewResponse(&baremetalv1.ReleaseBareMetalInstanceResponse{}), nil
+}
+
+func (a *salesAPI) ReinstallBareMetal(_ context.Context, r *connect.Request[baremetalv1.ReinstallBareMetalRequest]) (*connect.Response[baremetalv1.ReinstallBareMetalResponse], error) {
+	a.reinstalled = append(a.reinstalled, r.Msg)
+	return connect.NewResponse(&baremetalv1.ReinstallBareMetalResponse{Instance: a.instance}), nil
 }
 
 // apiError is an error as the API sends it, with its reason and metadata.
@@ -1366,6 +1372,77 @@ func TestInvoicesList(t *testing.T) {
 
 // A server on a contract shows it as a word, not as the number of an unknown enum value.
 // The API answers a release of an unknown server with success, so the CLI looks first.
+func TestReinstallSendsWhatWasGiven(t *testing.T) {
+	const name = "bare-metal-instances/web-1"
+	script := filepath.Join(t.TempDir(), "script")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntrue\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		want  *baremetalv1.ReinstallBareMetalRequest
+		calls int
+	}{
+		{"as it is", nil, &baremetalv1.ReinstallBareMetalRequest{}, 1},
+		// The server's project, not the active one, and it is read once.
+		{"keys as they are listed", []string{"--project", "projects/other", "--ssh-key-name", "laptop", "--ssh-key-name", "desk"},
+			&baremetalv1.ReinstallBareMetalRequest{SshKeyNames: []string{"projects/main/ssh-keys/laptop", "projects/main/ssh-keys/desk"}}, 2},
+		{"a key by its whole name", []string{"--ssh-key-name", testSSHKey}, &baremetalv1.ReinstallBareMetalRequest{SshKeyNames: []string{testSSHKey}}, 1},
+		{"a script as text", []string{"--user-data", "#cloud-config"}, &baremetalv1.ReinstallBareMetalRequest{UserData: "#cloud-config"}, 1},
+		{"a script in a file", []string{"--user-data-file", script}, &baremetalv1.ReinstallBareMetalRequest{UserData: "#!/bin/sh\ntrue\n"}, 1},
+		{"no script any more", []string{"--remove-user-data"}, &baremetalv1.ReinstallBareMetalRequest{RemoveUserData: true}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &salesAPI{instance: &baremetalv1.BareMetalInstance{Name: name, ProjectName: "projects/main"}}
+			got := runSales(t, api, false, "", append([]string{"reinstall", "web-1", "--yes"}, tc.args...)...)
+			if got.code != 0 || len(api.reinstalled) != 1 || len(api.paths) != tc.calls {
+				t.Fatalf("code %d, calls %v:\n%s", got.code, api.paths, got.stderr)
+			}
+			tc.want.Name = name
+			if !proto.Equal(api.reinstalled[0], tc.want) {
+				t.Fatalf("sent %v\nwant %v", api.reinstalled[0], tc.want)
+			}
+		})
+	}
+}
+
+// A reinstall wipes a disk, so what would leave the server with other keys or another script than the
+// ones meant stops it.
+func TestReinstallThatIsNotSent(t *testing.T) {
+	blank := filepath.Join(t.TempDir(), "blank")
+	if err := os.WriteFile(blank, []byte(" \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"an empty key", []string{"--ssh-key-name", " "}, 2, "--ssh-key-name was given an empty name"},
+		{"an empty script", []string{"--user-data-file", blank}, 2, "nothing was changed: the setup script"},
+		{"a file without a name", []string{"--user-data-file", ""}, 1, "no such file"},
+		{"two scripts", []string{"--user-data", "x", "--user-data-file", blank}, 1, "none of the others can be"},
+		{"a new script and none", []string{"--user-data", "x", "--remove-user-data"}, 1, "none of the others can be"},
+		{"a key of an unknown server", []string{"--ssh-key-name", "laptop"}, 5, "not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &salesAPI{}
+			got := runSales(t, api, false, "", append([]string{"reinstall", "web-1", "--yes"}, tc.args...)...)
+			if got.code != tc.code || len(api.reinstalled) != 0 {
+				t.Fatalf("code %d, sent %v:\n%s", got.code, api.reinstalled, got.stderr)
+			}
+			requireText(t, "stderr", got.stderr, tc.want)
+		})
+	}
+
+	api := &salesAPI{}
+	if got := runSales(t, api, true, "n\n", "reinstall", "web-1"); got.code != 1 || len(api.paths) != 0 {
+		t.Fatalf("declined: code %d, calls %v", got.code, api.paths)
+	}
+}
+
 func TestReleaseOfAnUnknownServer(t *testing.T) {
 	api := &salesAPI{}
 	got := runSales(t, api, true, "y\n", "release", "typo", "--yes")
