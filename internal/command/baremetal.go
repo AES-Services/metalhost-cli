@@ -168,11 +168,20 @@ is active. A server ordered from the catalog is under a contract: end that one w
 				return err
 			}
 			name := qualifyName(args[0], "bare-metal-instances/")
-			if err := confirmDestructive(cmd, yes, "Release bare-metal lease", name); err != nil {
-				return err
-			}
 			client, err := ctx.bareMetalClient()
 			if err != nil {
+				return err
+			}
+			// The API answers a release of a server it does not know with success, so a mistyped name
+			// would read as released while the server goes on costing money.
+			if _, err := client.GetBareMetalInstance(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalInstanceRequest{Name: name})); err != nil {
+				if connect.CodeOf(err) != connect.CodeNotFound {
+					return err
+				}
+				return &exitError{code: exitNotFound, cause: err, message: fmt.Sprintf(
+					"nothing was released: the server %s was not found. See your servers with `metalhost baremetal list`", name)}
+			}
+			if err := confirmDestructive(cmd, yes, "Release bare-metal lease", name); err != nil {
 				return err
 			}
 			if _, err := client.ReleaseBareMetalInstance(cmd.Context(), connect.NewRequest(&baremetalv1.ReleaseBareMetalInstanceRequest{

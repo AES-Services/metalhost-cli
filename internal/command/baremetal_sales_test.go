@@ -1365,6 +1365,26 @@ func TestInvoicesList(t *testing.T) {
 }
 
 // A server on a contract shows it as a word, not as the number of an unknown enum value.
+// The API answers a release of an unknown server with success, so the CLI looks first.
+func TestReleaseOfAnUnknownServer(t *testing.T) {
+	api := &salesAPI{}
+	got := runSales(t, api, true, "y\n", "release", "typo", "--yes")
+	if got.code != 5 || len(api.released) != 0 || got.stdout != "" {
+		t.Fatalf("code %d, released %v:\n%s", got.code, api.released, got.stdout)
+	}
+	requireText(t, "stderr", got.stderr, "nothing was released: the server bare-metal-instances/typo was not found")
+
+	// One that exists when it is read is released, even if it is gone a moment later.
+	api = &salesAPI{instance: &baremetalv1.BareMetalInstance{Name: "bare-metal-instances/web-1"}}
+	if got = runSales(t, api, true, "n\n", "release", "web-1"); got.code != 1 || len(api.released) != 0 {
+		t.Fatalf("declined: code %d, released %v", got.code, api.released)
+	}
+	got = runSales(t, api, true, "y\n", "release", "web-1")
+	if got.code != 0 || got.stdout != "Released bare-metal-instances/web-1\n" || len(api.released) != 1 {
+		t.Fatalf("code %d, released %v:\n%s%s", got.code, api.released, got.stdout, got.stderr)
+	}
+}
+
 func TestCommittedServerIsLabelled(t *testing.T) {
 	api := &salesAPI{instance: &baremetalv1.BareMetalInstance{Name: "bare-metal-instances/web-1", BillingMode: computev1.BillingMode_BILLING_MODE_COMMITTED}}
 	got := runSales(t, api, false, "", "get", "web-1")
