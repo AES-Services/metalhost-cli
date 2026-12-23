@@ -42,7 +42,7 @@ Not every verb is available for every kind. For example, `network` is list-only 
 - `public-ip`: `list`, `get`, `reserve`, `attach`, `detach`, `release`.
 - `load-balancer`: `list`, `get`, `create`, `update`, `delete`.
 - `security-group`: `list`, `get`, `create`, `update`, `delete`, `add-vm`, `remove-vm`.
-- `vm network`: `interfaces`, `internet-policy get|set`, `alias add|remove`, `public-ipv4 get|add|remove|update`, `set-default-public-ip`.
+- `vm network`: `interfaces` (addresses, MAC and state; `-o json` has the rest), `internet-policy get|set`, `alias add|remove`, `public-ipv4 get|add|remove|update`, `set-default-public-ip`.
 - `firewall`: firewall rules, including deny rules, priorities and port forwarding (`--forward-public-ip`, `--port PUBLIC:VM/tcp`).
 - `baremetal`: servers you order from the catalog.
   - Buying: `catalog list|get|parts`, `preview`, `order`, `orders list|get|cancel|pay`, `quotes list|get`, `saved-prices list|get|delete`. Quotes are accepted in the web app.

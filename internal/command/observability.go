@@ -179,7 +179,7 @@ func observabilityRPC(opts *rootOptions, use, service, method string, write, sec
 			}
 			return outputfmt.Write(cmd.OutOrStdout(), cc.profile.Format, result)
 		}
-		return outputfmt.Write(cmd.OutOrStdout(), cc.profile.Format, output)
+		return writeRPCResult(cmd.OutOrStdout(), cc, output)
 	}}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "protobuf JSON request file, or - for stdin")
 	if in := requestFields(service, method); in != nil {
