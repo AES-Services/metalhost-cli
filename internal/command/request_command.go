@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"strings"
 
@@ -24,7 +25,13 @@ type oneRequest struct {
 	input *dynamicpb.Message
 	// given are the request's fields that the person set, in the file or with a flag.
 	given map[string]bool
-	flags []*requestFlag
+	// inFile are those of them that the file has.
+	inFile map[string]bool
+	// id is the field with the ID of the request, or "" when it has none. madeID says that the person
+	// left the ID out and this program chose it.
+	id     string
+	madeID bool
+	flags  []*requestFlag
 	// argument is the field that the word after the command stands for.
 	argument string
 }
@@ -86,15 +93,16 @@ func observabilityRPC(opts *rootOptions, use, service, method string, write, sec
 		if err != nil {
 			return err
 		}
-		r := &oneRequest{cmd: cmd, cc: cc, input: dynamicpb.NewMessage(md.Input()), given: map[string]bool{}, flags: flags, argument: argument}
+		r := &oneRequest{cmd: cmd, cc: cc, input: dynamicpb.NewMessage(md.Input()), given: map[string]bool{}, inFile: map[string]bool{}, flags: flags, argument: argument}
 		if file != "" {
 			raw, err := readRequest(cmd, file)
 			if err != nil {
 				return err
 			}
-			if r.given, err = decodeRequest(raw, r.input); err != nil {
+			if r.inFile, err = decodeRequest(raw, r.input); err != nil {
 				return err
 			}
+			maps.Copy(r.given, r.inFile)
 		}
 		if len(args) == 1 {
 			// The argument is the flag of that field, given without its name.
@@ -102,16 +110,13 @@ func observabilityRPC(opts *rootOptions, use, service, method string, write, sec
 				return err
 			}
 		}
-		if err := fillFromFlags(cmd, r.input, flags, r.given); err != nil {
+		if err := fillFromFlags(cmd, r.input, flags, r.inFile); err != nil {
 			return err
 		}
 		for _, f := range flags {
-			if cmd.Flags().Changed(f.name) {
-				r.given[string(f.field.Name())] = true
+			if field := string(f.field.Name()); cmd.Flags().Changed(f.name) && !leftOut(r.input, field) {
+				r.given[field] = true
 			}
-		}
-		if project := r.text("project_name"); project != "" {
-			cc.profile.Project = project // the file can name another project than the one in use
 		}
 		if write && file == "" && len(r.given) == 0 {
 			return refuse("say what to do with flags, or give the request as JSON with --file. `metalhost %s --help` shows both", commandKey(cmd))
@@ -129,6 +134,9 @@ func observabilityRPC(opts *rootOptions, use, service, method string, write, sec
 		}
 		if argument != "" && r.text(argument) == "" && !info.optionalArgument {
 			return refuse("say which one: metalhost %s %s", commandKey(cmd), argumentTitle(argument))
+		}
+		if write {
+			r.identify()
 		}
 		if info.prepare != nil {
 			if err := info.prepare(r); err != nil {
@@ -220,6 +228,9 @@ func readRequest(cmd *cobra.Command, file string) ([]byte, error) {
 // use, and for a change the datacenter. A list covers all datacenters unless --region narrows it.
 func (r *oneRequest) fillScope(write bool) error {
 	global := r.cmd.Flags()
+	if project := r.text("project_name"); project != "" && !global.Changed("project") {
+		r.cc.profile.Project = project // the file can name another project than the one in use
+	}
 	org := qualifyName(r.cc.profile.Organization, "organizations/")
 	for _, scope := range []struct{ field, value, flag string }{
 		{"project_name", r.cc.profile.Project, "project"},
@@ -311,7 +322,7 @@ func (r *oneRequest) change(md protoreflect.MethodDescriptor, secretFile string)
 		}
 		next := "Look whether it was made before you run the command again."
 		if retry != "" {
-			next = "Run this. It is not done twice:\n  " + retry
+			next = "Run this" + r.sameInput() + ". It is not done twice:\n  " + retry
 		}
 		return &exitError{code: exitUnavailable, cause: err, message: fmt.Sprintf("we do not know whether the change was made (%s).\n%s", errorText(err), next)}
 	}
@@ -321,7 +332,7 @@ func (r *oneRequest) change(md protoreflect.MethodDescriptor, secretFile string)
 		}
 	}
 	if kind := nameKinds[argumentKindOf(r.cmd)]; kind.title != "" && strings.HasPrefix(string(md.Name()), "Delete") {
-		return writeDeleted(r.cmd, r.cc, kind.title, r.text("name"), answer)
+		return writeDeleted(r.cmd, r.cc, kind.title, r.text(r.argument), answer)
 	}
 	if fd := answer.ProtoReflect().Descriptor().Fields().ByName("recovery_codes"); fd != nil {
 		// They are shown once, so -q must not leave them out.
@@ -334,30 +345,43 @@ func (r *oneRequest) change(md protoreflect.MethodDescriptor, secretFile string)
 	return r.cc.write(answer)
 }
 
-// retryCommand gives the request an ID when it has none, and returns the command that sends exactly
-// the same request again. Names are written out in full, and so is what was read from the resource:
-// after the change, both can be something else. It is empty when the request takes no ID.
-func (r *oneRequest) retryCommand() string {
-	id := ""
+// identify gives the request an ID when it takes one and has none.
+func (r *oneRequest) identify() {
 	for _, field := range []string{"request_id", "idempotency_key"} {
-		if fd := r.field(field); fd != nil && fd.Kind() == protoreflect.StringKind {
-			id = field
-			break
+		fd := r.field(field)
+		if fd == nil || fd.Kind() != protoreflect.StringKind {
+			continue
 		}
+		r.id, r.madeID = field, r.text(field) == ""
+		switch text := r.text(field); {
+		case r.madeID:
+			r.input.Set(fd, protoreflect.ValueOfString(newRequestID()))
+		case uuidPattern.MatchString(text): // the API takes no capitals, which some programs make
+			r.input.Set(fd, protoreflect.ValueOfString(strings.ToLower(text)))
+		}
+		return
 	}
-	if id == "" {
+}
+
+// sameInput says what else the command of a retry needs.
+func (r *oneRequest) sameInput() string {
+	if f := r.cmd.Flags().Lookup("file"); f != nil && f.Value.String() == "-" {
+		return ", with the same input"
+	}
+	return ""
+}
+
+// retryCommand is the command that sends exactly the same request again. Names are written out in
+// full, and so is what was read from the resource: after the change, both can be something else. It
+// also names the project, because the same ID in another project is another request. It is empty when
+// the request takes no ID.
+func (r *oneRequest) retryCommand() string {
+	if r.id == "" {
 		return ""
 	}
-	say := !r.given[id]
-	switch text := r.text(id); {
-	case text == "":
-		r.input.Set(r.field(id), protoreflect.ValueOfString(newRequestID()))
-	case uuidPattern.MatchString(text): // the API takes no capitals, which some programs make
-		r.input.Set(r.field(id), protoreflect.ValueOfString(strings.ToLower(text)))
-	}
-
+	say := r.madeID
 	words := []string{r.cmd.CommandPath()}
-	if r.argument != "" {
+	if r.argument != "" && !r.inFile[r.argument] {
 		words = append(words, shellWord(r.text(r.argument)))
 	}
 	own := map[string]bool{}
@@ -367,13 +391,19 @@ func (r *oneRequest) retryCommand() string {
 		if field == r.argument || !r.input.Has(f.field) && !r.cmd.Flags().Changed(f.name) {
 			continue
 		}
-		if r.given[field] && !r.cmd.Flags().Changed(f.name) {
-			continue // the file has it
+		if r.inFile[field] && field != "lease_id" { // that one may have been an address, see vmInterface
+			continue
 		}
 		if strings.HasPrefix(field, "expected_") && !r.given[field] {
 			say = true
 		}
 		words = append(words, f.words(r.input)...)
+	}
+	for _, scope := range r.scope() {
+		if flag, value := scope[0], scope[1]; !own[flag] && value != "" {
+			own[flag] = true
+			words = append(words, "--"+flag, shellWord(value))
+		}
 	}
 	r.cmd.InheritedFlags() // makes the program's own flags known to a command that another one runs
 	r.cmd.Flags().VisitAll(func(f *pflag.Flag) {
@@ -383,9 +413,24 @@ func (r *oneRequest) retryCommand() string {
 	})
 	command := strings.Join(words, " ")
 	if say {
-		fmt.Fprintf(r.cmd.ErrOrStderr(), "Request ID %s. To send this same request again:\n  %s\n", r.text(id), command)
+		fmt.Fprintf(r.cmd.ErrOrStderr(), "Request ID %s. To send this same request again%s:\n  %s\n", r.text(r.id), r.sameInput(), command)
 	}
 	return command
+}
+
+// scope pairs the flags for the project and the organization with those of the request, where the
+// file does not say them.
+func (r *oneRequest) scope() (scope [][2]string) {
+	if !r.inFile["project_name"] {
+		scope = append(scope, [2]string{"project", r.text("project_name")})
+	}
+	if fd := r.field("destination"); fd != nil && fd.Message() != nil && !fd.IsList() {
+		scope = append(scope, [2]string{"project", stringSubField(r.input.Get(fd).Message(), "project_name")})
+	}
+	if !r.inFile["organization_name"] {
+		scope = append(scope, [2]string{"org", r.text("organization_name")})
+	}
+	return scope
 }
 
 // saveSecret moves the one-time secret from the answer into the file.

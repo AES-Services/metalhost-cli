@@ -348,7 +348,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(ctx.profile.APIKey) == "" {
-				return refuse("API key is required; set METALHOST_API_KEY or run `metalhost auth login --api-key`")
+				return errNoKey
 			}
 			client, err := ctx.iamClient()
 			if err != nil {

@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -89,7 +90,7 @@ func newProjectListCommand(opts *rootOptions) *cobra.Command {
 				}
 				orgs := idResp.Msg.GetAccessibleOrganizations()
 				if len(orgs) == 0 {
-					return refuse("no accessible organizations on this account; pass --org to scope explicitly")
+					return errors.New("you are in no organization yet. `metalhost org create` makes one")
 				}
 				scopes = orgs
 			}

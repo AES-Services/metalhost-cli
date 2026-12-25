@@ -162,9 +162,11 @@ func TestAnAlertRuleIsNamedAsTheTableShowsIt(t *testing.T) {
 	rules := `{"rules":[{"id":"11111111-1111-4111-8111-111111111111","version":"4","spec":{"displayName":"CPU high"}},{"id":"2","version":"1","spec":{"displayName":"other"}}]}`
 	for _, typed := range []string{"CPU high", "11111111-1111-4111-8111-111111111111"} {
 		api := newFakeAPI(t, map[string][]string{"ListAlertRules": {rules}, "DeleteAlertRule": {`{}`}, "ListAlertInstances": {`{}`}})
-		if got := api.run(t, "monitoring", "rules", "delete", typed, "--yes"); got.code != 0 {
+		got := api.run(t, "monitoring", "rules", "delete", typed, "--yes")
+		if got.code != 0 {
 			t.Fatal(got.stderr)
 		}
+		requireText(t, typed, got.stdout, "Deleted alert rule 11111111-1111-4111-8111-111111111111")
 		requireText(t, typed, api.only(t, "DeleteAlertRule").body, `"id":"11111111-1111-4111-8111-111111111111"`, `"expectedVersion":"4"`)
 		if got := api.run(t, "monitoring", "rules", "instances", typed); got.code != 0 {
 			t.Fatal(got.stderr)
@@ -290,4 +292,94 @@ func TestAProfileKeepsItsProjectAsTyped(t *testing.T) {
 	if got := runCLI(t, "", "--config", config, "profile", "create", "ci", "--endpoint", "https://api.example.com", "--project", "projects/site", "--region", "d"); got.code != 0 {
 		t.Fatal(got.stderr)
 	}
+}
+
+// Whatever the file and the settings say, the command that is printed when the answer is lost sends
+// the very same request.
+func TestThePrintedCommandSendsTheSameRequest(t *testing.T) {
+	const capitals = "AAAAAAAA-1111-4111-8111-111111111111"
+	held := `{"interfaces":[{"id":"a","generation":"3","addresses":[{"leaseId":"l1","addressRange":"10.0.0.9/32"}]}]}`
+	gone := `{"interfaces":[{"id":"a","generation":"4"}]}`
+	for name, tc := range map[string]struct {
+		file, method string
+		args         []string
+		answers      map[string][]string
+	}{
+		"an empty request ID in the file": {`{"displayName":"web","requestId":""}`, "ReservePublicIp", []string{"public-ip", "reserve"}, nil},
+		"an empty request ID flag":        {`{"displayName":"web"}`, "ReservePublicIp", []string{"public-ip", "reserve", "--request-id", ""}, nil},
+		"empty IDs of a rule":             {`{"id":"","requestId":"","projectName":"","spec":{"displayName":"CPU"}}`, "SaveAlertRule", []string{"monitoring", "rules", "save"}, nil},
+		"a rule's ID in capitals":         {`{"id":"` + capitals + `","spec":{"displayName":"CPU"}}`, "SaveAlertRule", []string{"monitoring", "rules", "save"}, nil},
+		"a request ID in capitals":        {`{"destination":{"kind":"EMAIL"}}`, "SaveAlertDestination", []string{"monitoring", "destinations", "save", "--request-id", capitals}, nil},
+		"an address for a lease":          {`{"leaseId":"10.0.0.9"}`, "RemoveVmIpv4Alias", []string{"vm", "network", "alias", "remove", "virtual-machines/1"}, map[string][]string{"GetVmNetworkInterfaces": {held, held, gone}}},
+		"the project of the file":         {`{"projectName":"projects/other","displayName":"x"}`, "CreateVpc", []string{"vpc", "create"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers := map[string][]string{tc.method: {noAnswer}}
+			for method, texts := range tc.answers {
+				answers[method] = texts
+			}
+			api := newFakeAPI(t, answers)
+			file := filepath.Join(t.TempDir(), "request.json")
+			if err := os.WriteFile(file, []byte(tc.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("METALHOST_PROJECT", "projects/first")
+			got := runCLI(t, "", append([]string{"--endpoint", api.url, "--region", "d", "--file", file}, tc.args...)...)
+			requireCode(t, got, exitUnavailable)
+			lines := strings.Split(strings.TrimSpace(got.stderr), "\n")
+
+			api.answer(tc.method, `{}`)
+			t.Setenv("METALHOST_PROJECT", "projects/second")
+			if got := runCLI(t, "", shellSplit(strings.TrimSpace(lines[len(lines)-1]))[1:]...); got.code != 0 {
+				t.Fatal(got.stderr)
+			}
+			sent := api.sent(tc.method)
+			if len(sent) != 2 || sameJSON(sent[0].body) != sameJSON(sent[1].body) {
+				t.Fatalf("not the same request:\n%v", sent)
+			}
+			var body map[string]any
+			if err := json.Unmarshal([]byte(sent[0].body), &body); err != nil || body["requestId"] == "" || body["requestId"] == nil {
+				t.Fatalf("no request ID: %v %v", err, body)
+			}
+		})
+	}
+}
+
+// sameJSON writes JSON in one way, because the library varies its spaces.
+func sameJSON(text string) string {
+	var v any
+	_ = json.Unmarshal([]byte(text), &v)
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
+func TestTheProjectOfTheFileMustNotContradictTheFlag(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"RemoveProjectMember": {`{}`}})
+	api.stdin = `{"projectName":"projects/other"}`
+	got := api.run(t, "project", "members", "remove", "users/1", "--file", "-")
+	requireCode(t, got, 2)
+	if len(api.sent("RemoveProjectMember")) != 0 {
+		t.Fatal("removed from the project of the file")
+	}
+}
+
+func TestARetryWithStdinSaysThatItNeedsTheInputAgain(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"CreateLoadBalancer": {noAnswer}})
+	api.stdin = `{"displayName":"web"}`
+	got := api.run(t, "load-balancer", "create", "--file", "-")
+	requireText(t, "stderr", got.stderr, "Run this, with the same input.")
+}
+
+func TestAnExpiredKeyDoesNotHideTheOneWithItsName(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"ListServiceAccounts": {`{}`}, "RevokeCredential": {`{}`},
+		"ListCredentials": {`{"credentials":[{"name":"automation-credentials/old","displayName":"ci","expiresAtUnix":"5"},{"name":"automation-credentials/new","displayName":"ci","expiresAtUnix":"5000000000"}]}`}})
+	if got := api.run(t, "automation", "keys", "revoke", "ci", "--yes"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "RevokeCredential").body, "automation-credentials/new")
+}
+
+func TestWhoamiWithoutAKeyIsNotSignedIn(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{})
+	requireCode(t, api.run(t, "auth", "whoami"), exitUnauthacted)
 }

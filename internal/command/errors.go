@@ -32,6 +32,9 @@ type exitError struct {
 	cause   error
 }
 
+// errNoKey is the answer to a command that needs a person who is signed in.
+var errNoKey = &exitError{code: exitUnauthacted, message: "you are not signed in. Run `metalhost auth login`, or set METALHOST_API_KEY"}
+
 func (e *exitError) Error() string { return e.message }
 func (e *exitError) Unwrap() error { return e.cause }
 

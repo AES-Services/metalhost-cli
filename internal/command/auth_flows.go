@@ -341,7 +341,7 @@ func newLinkOidcCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(ctx.profile.APIKey) == "" {
-				return refuse("must be logged in (set METALHOST_API_KEY or run `metalhost auth login`)")
+				return errNoKey
 			}
 			providerSlug = strings.TrimSpace(providerSlug)
 			if providerSlug == "" {

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -275,10 +276,19 @@ func hasLabel(item protoreflect.Message, typed string) bool {
 	return false
 }
 
-// revoked reports whether a key does not work any more. A key that replaced it can have its name.
+// revoked reports whether a key does not work any more: it was revoked, or its time is over, as that
+// of a key that was replaced. The key that replaced it can have its name.
 func revoked(item protoreflect.Message) bool {
-	fd := item.Descriptor().Fields().ByName("revoked_at_unix")
-	return fd != nil && item.Has(fd)
+	fields := item.Descriptor().Fields()
+	fd := fields.ByName("revoked_at_unix")
+	if fd == nil {
+		return false
+	}
+	if item.Has(fd) {
+		return true
+	}
+	expires := fields.ByName("expires_at_unix")
+	return expires != nil && item.Has(expires) && item.Get(expires).Int() <= time.Now().Unix()
 }
 
 func lastPart(name string) string { return name[strings.LastIndex(name, "/")+1:] }

@@ -78,7 +78,7 @@ metalhost disk create --display-name data --size-gib 100 --wait -o json
 When the answer is lost, a command exits with status 6: the change may have been made. It prints the command that goes on from there without making the change twice.
 
 - Creating or paying for something: `--idempotency-key KEY`, for example in `vm create`, `disk create`, `vm renew`, `wallet top-up stripe` and `apply`.
-- Other changes, for example of VPCs, public IPs, load balancers, firewall rules, keys and alert rules: `--request-id ID`. Most of them print the whole command to run again on stderr before anything is sent, with the ID and, where the change needs one, the version, such as `--expected-version 3`.
+- Other changes, for example of VPCs, public IPs, load balancers, firewall rules, keys and alert rules: `--request-id ID`. Most of them print the whole command to run again on stderr before anything is sent, with the ID, the project and, where the change needs one, the version, such as `--expected-version 3`. A request that was read from standard input has to be given again.
 
 Where neither exists, the command says to look first whether the change was made.
 
@@ -100,7 +100,7 @@ JSON
 metalhost security-group add-vm web --vm web-1
 ```
 
-`--help` shows the fields of the request. Flags and file can be combined, but a value given in both is refused. Unknown fields are refused. Names inside the file have to be whole names.
+`--help` shows the fields of the request. Flags and file can be combined, but a value given in both is refused. An empty ID, project or datacenter in the file counts as left out. Unknown fields are refused. Names inside the file have to be whole names.
 
 An update changes only what you name:
 

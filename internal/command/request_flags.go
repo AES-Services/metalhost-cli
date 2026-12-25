@@ -3,6 +3,7 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
@@ -286,12 +287,33 @@ func fillFromFlags(cmd *cobra.Command, input *dynamicpb.Message, flags []*reques
 		if err != nil {
 			return err
 		}
-		if inFile[string(f.field.Name())] && !input.Get(f.field).Equal(v) {
+		if inFile[string(f.field.Name())] && !input.Get(f.field).Equal(v) && !isLeaseAddress(f.field, input) {
 			return refuse("--%s says something else than %s in the file; give it once", f.name, f.field.JSONName())
 		}
 		input.Set(f.field, v)
 	}
 	return nil
+}
+
+// isLeaseAddress reports whether the file says an address where the API takes the ID of its lease.
+// The command of a retry has that ID, and the file is still the same.
+func isLeaseAddress(fd protoreflect.FieldDescriptor, input *dynamicpb.Message) bool {
+	if fd.Name() != "lease_id" {
+		return false
+	}
+	_, err := netip.ParseAddr(input.Get(fd).String())
+	return err == nil
+}
+
+// leftOut reports whether a field that identifies the request or its place is empty. That is how the
+// template in the help writes a field that is not used, and an unset variable makes it too, so it is
+// the same as leaving the field out. Anywhere else an empty value can mean to clear something.
+func leftOut(input *dynamicpb.Message, field string) bool {
+	switch field {
+	case "request_id", "idempotency_key", "id", "project_name", "organization_name", "datacenter_name", "billing_account_name":
+		return stringSubField(input, field) == ""
+	}
+	return false
 }
 
 // fillScope sets a scope field from the profile, or from a global flag, which the file must not
@@ -302,7 +324,7 @@ func fillScope(input *dynamicpb.Message, field, value, flag string, flagSet, inF
 		return nil
 	}
 	if inFile {
-		if flagSet && input.Get(fd).String() != value {
+		if flagSet && !sameProject(input.Get(fd).String(), value) {
 			return refuse("--%s says something else than %s in the file; give it once", flag, fd.JSONName())
 		}
 		return nil
@@ -332,7 +354,7 @@ func decodeRequest(raw []byte, input *dynamicpb.Message) (map[string]bool, error
 		if fd == nil {
 			fd = fields.ByName(protoreflect.Name(key))
 		}
-		if fd != nil {
+		if fd != nil && !leftOut(input, string(fd.Name())) {
 			given[string(fd.Name())] = true
 		}
 	}

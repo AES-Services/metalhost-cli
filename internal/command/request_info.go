@@ -375,10 +375,7 @@ func fromList(method, key, own string, from map[string]string) func(*oneRequest)
 // idOf is a UUID that follows from the ID of the request, so that the same request sent again names
 // the same new resource.
 func (r *oneRequest) idOf(what string) string {
-	if r.text("request_id") == "" {
-		r.setText("request_id", newRequestID())
-	}
-	sum := sha256.Sum256([]byte(what + r.text("request_id")))
+	sum := sha256.Sum256([]byte(what + r.text(r.id)))
 	sum[6], sum[8] = sum[6]&0x0f|0x80, sum[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
