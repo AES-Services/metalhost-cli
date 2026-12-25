@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 
 	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
 	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
 	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
 	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1" // registers the types listColumns names
@@ -250,11 +251,18 @@ func TestContractListNamesTheContract(t *testing.T) {
 
 // Every command that takes an ISO takes its object key, so the list has to show it.
 func TestISOListShowsTheObjectKey(t *testing.T) {
-	var buf bytes.Buffer
-	if err := Write(&buf, "table", &baremetalv1.ListBareMetalISOsResponse{MaxIsos: 5, Isos: []*baremetalv1.ISOFile{
+	isos := &baremetalv1.ListBareMetalISOsResponse{MaxIsos: 5, Isos: []*baremetalv1.ISOFile{
 		{ObjectKey: "baremetal-isos/orgs/acme/one.iso", Filename: "one.iso", Status: "READY", UploadedAtUnix: time.Now().Add(-2 * time.Hour).Unix()},
 		{ObjectKey: "baremetal-isos/orgs/acme/two.iso", Filename: "two.iso", Status: "FAILED", ErrorMessage: "404 Not Found"},
-	}}); err != nil {
+	}}
+	var names, none, buf bytes.Buffer
+	if err := Write(&names, "name", isos); err != nil || names.String() != "baremetal-isos/orgs/acme/one.iso\nbaremetal-isos/orgs/acme/two.iso\n" {
+		t.Fatalf("names %q, %v", names.String(), err)
+	}
+	if err := Write(&none, "table", &baremetalv1.ListBareMetalISOsResponse{MaxIsos: 5}); err != nil || none.String() != "No ISOs found.\n" {
+		t.Fatalf("an empty list: %q, %v", none.String(), err)
+	}
+	if err := Write(&buf, "table", isos); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(buf.String(), "\n")

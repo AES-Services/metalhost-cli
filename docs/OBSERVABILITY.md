@@ -12,7 +12,7 @@ metalhost monitoring query web-1 --metric cpu_utilization_pct --metric memory_us
 metalhost monitoring promql 'sum(metalhost_vm_observed_running)'
 ```
 
-`monitoring vms` shows for which VMs metrics arrive, and `monitoring catalog` lists the metrics with their IDs. `vm metrics` and `monitoring query` cover the last hour unless you ask for more (`--since`, or `--from` and `--to`).
+`monitoring vms` shows for which VMs metrics arrive, and `monitoring catalog` lists the metrics with their IDs. Those of load balancers are for `monitoring promql` and Grafana; `monitoring query` takes only the metrics of VMs. `vm metrics` and `monitoring query` cover the last hour unless you ask for more (`--since`, or `--from` and `--to`).
 
 `monitoring promql` answers a PromQL query with the value now. For a range, give a start, an end and a step of 30 seconds or more, over at most seven days:
 

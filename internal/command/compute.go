@@ -81,7 +81,7 @@ func newVMCommands(opts *rootOptions) []*cobra.Command {
 
 	var (
 		createProject, region                    string
-		image, bootURL, bootDiskName             string
+		image, bootURL, bootDiskName, installISO string
 		gpuModel                                 string
 		sshKey, userData, hostname               string
 		linuxUser, password                      string
@@ -102,6 +102,14 @@ advance: the price of the whole term is shown, and charged when the VM is create
 
 To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password.
 
+With --install-iso you install the operating system yourself. The VM gets an empty boot disk of
+--disk-size-gib and your ISO in its CD-ROM drive, and starts from the ISO for as long as the disk has
+no system. Install it in the graphical console: on the VM's page in the web app, or with
+"metalhost vm console NAME --type vnc". Then unmount the ISO in the VM and eject it with
+"metalhost vm eject-iso NAME". The installer creates the users: an SSH key, a password and --user-data
+are used only if the installed system runs cloud-init. The ISO has to start in BIOS mode, and Windows
+is not supported. It may have to be copied to the datacenter first, so --wait waits for up to an hour.
+
 SSH (TCP port 22) of a new VM is open to every address, by an ordinary firewall rule that you can
 delete. With --allow-ssh=false the VM starts without that rule, and "metalhost firewall create" opens
 the port for your own address. A VM with --private-only never has the rule.`, Example: examples(`
@@ -109,6 +117,9 @@ the port for your own address. A VM with --private-only never has the rule.`, Ex
       --image ubuntu-24-04 --disk-size-gib 40 --ssh-key-name laptop
   metalhost catalog capacity    # the CPU classes
   metalhost vm image list       # the images
+  metalhost baremetal iso list  # the ISOs
+  metalhost vm create --hostname web-1 --vcpus 4 --ram-gib 16 --cpu-class cascadelake \
+      --install-iso installer.iso --disk-size-gib 40
   metalhost catalog pricing quote --vcpus 4 --ram-gib 16 --cpu-class cascadelake --boot-disk-gib 40`), RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
@@ -130,7 +141,7 @@ the port for your own address. A VM with --private-only never has the rule.`, Ex
 		}
 
 		// Boot source: exactly one of --image (catalog id) / --boot-url (raw URL) / --boot-disk-name
-		// (pre-existing Disk). image/url need a --disk-size-gib.
+		// (pre-existing Disk) / --install-iso (library ISO). All but the disk need a --disk-size-gib.
 		boot := &computev1.VMBootSpec{}
 		bootSources := 0
 		if image != "" {
@@ -142,14 +153,17 @@ the port for your own address. A VM with --private-only never has the rule.`, Ex
 		if bootDiskName != "" {
 			boot.DiskName, bootSources = bootDiskName, bootSources+1
 		}
+		if installISO != "" {
+			boot.InstallIso, boot.DiskGib, bootSources = installISO, diskSize, bootSources+1
+		}
 		if bootSources > 1 {
-			return refuse("specify at most one of --image, --boot-url, or --boot-disk-name")
+			return refuse("specify at most one of --image, --boot-url, --boot-disk-name, or --install-iso")
 		}
 		if bootSources == 0 {
-			return errNoBootSource("--image (see `metalhost vm image list`), --boot-url or --boot-disk-name")
+			return errNoBootSource("--image (see `metalhost vm image list`), --boot-url, --boot-disk-name or --install-iso")
 		}
-		if (image != "" || bootURL != "") && diskSize < 1 {
-			return refuse("--disk-size-gib must be at least 1 when using --image/--boot-url")
+		if bootDiskName == "" && diskSize < 1 {
+			return refuse("--disk-size-gib must be at least 1 when using --image/--boot-url/--install-iso")
 		}
 
 		if privateOnly && (assignPubIPv4 || publicIPName != "") {
@@ -226,6 +240,7 @@ the port for your own address. A VM with --private-only never has the rule.`, Ex
 			manifest.Spec.Network.AllowSsh = &allowSSH
 		}
 
+		prepareISOInstall(cmd, ctx, manifest.GetSpec())
 		if err := approvePurchase(cmd, ctx, yes, manifest); err != nil {
 			return err
 		}
@@ -241,7 +256,8 @@ the port for your own address. A VM with --private-only never has the rule.`, Ex
 	create.Flags().StringVar(&image, "image", "", "image to install, e.g. ubuntu-24-04 (\"metalhost vm image list\" lists them; alternative to --boot-url)")
 	create.Flags().StringVar(&bootURL, "boot-url", "", "address of a raw boot image to install instead of --image")
 	create.Flags().StringVar(&bootDiskName, "boot-disk-name", "", "start from an existing disk")
-	create.Flags().Int32Var(&diskSize, "disk-size-gib", 0, "boot disk size GiB (required with --image/--boot-url)")
+	create.Flags().StringVar(&installISO, "install-iso", "", "install the operating system yourself from this ISO: its file name or object key, from \"metalhost baremetal iso list\"")
+	create.Flags().Int32Var(&diskSize, "disk-size-gib", 0, "boot disk size GiB (required with --image/--boot-url/--install-iso)")
 	create.Flags().StringVar(&hostname, "hostname", "", "VM hostname (DNS-1123 label, ≤63 chars; defaults to a UUID slug)")
 	create.Flags().BoolVar(&assignPubIPv4, "assign-public-ipv4", false, "allocate a public IPv4 from the DC pool")
 	create.Flags().StringVar(&network, "network", "", "network to join, from \"metalhost network list\" (defaults to the project's default network)")
@@ -273,6 +289,7 @@ the port for your own address. A VM with --private-only never has the rule.`, Ex
 		vmRestartCommand(opts),
 		vmResizeCommand(opts),
 		vmReimageCommand(opts),
+		vmEjectISOCommand(opts),
 		vmCloneCommand(opts),
 		vmConsoleCommand(opts),
 		vmMetricsCommand(opts),
@@ -355,7 +372,9 @@ func vmReimageCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "reimage NAME", Short: "Reimage a VM (destroys data — requires confirmation token)", Long: `Install the system of a VM again. Everything on its boot disk is lost.
 
 Stop the VM first ("metalhost vm stop NAME"). It stays stopped afterwards; start it when the
-reimage is done.`, Example: examples(`
+reimage is done.
+
+A VM that was installed from an ISO cannot be reimaged. Create a new one instead.`, Example: examples(`
   metalhost vm reimage virtual-machines/ID --confirm REIMAGE/virtual-machines/ID --wait`), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {

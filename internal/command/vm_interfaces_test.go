@@ -63,5 +63,27 @@ func TestInterfacesShowTheirAddresses(t *testing.T) {
 	}
 
 	requireText(t, "json", listInterfaces(t, api, "-o", "json").stdout, `"addressRange"`, `"reconciliation"`)
+
+	// The other interfaces have no address plan yet, so there is nothing to enter for them.
+	api.interfaces[0].GuestConfig = &networkv1.VmGuestNetworkConfig{Ipv4Address: "192.0.2.10", Ipv4PrefixLength: 24, Ipv4Gateway: "192.0.2.1", DnsServers: []string{"192.0.2.53", "192.0.2.54"}, Mtu: 1400,
+		Ipv6Address: "2001:db8:1::10", Ipv6PrefixLength: 64, Ipv6Gateway: "2001:db8::1", Ipv6GatewayOnLink: true, Ipv4AliasAddresses: []string{"192.0.2.20", "192.0.2.21"}}
+	table, settings, _ := strings.Cut(listInterfaces(t, api).stdout, "\nTo set up slot 0 by hand, in a system without cloud-init:\n")
+	requireText(t, "table", table, "nic-1", "nic-3")
+	if want := `IPv4 address:         192.0.2.10/24
+IPv4 gateway:         192.0.2.1
+More IPv4 addresses:  192.0.2.20/32, 192.0.2.21/32
+IPv6 address:         2001:db8:1::10/64
+IPv6 gateway:         2001:db8::1 (outside the address range: mark its route as on-link)
+DNS servers:          192.0.2.53, 192.0.2.54
+MTU:                  1400
+DHCP:                 gives the IPv4 address, its gateway and the DNS servers, and nothing else
+`; settings != want {
+		t.Fatalf("settings:\n%s", settings)
+	}
+	api.interfaces[0].GuestConfig = &networkv1.VmGuestNetworkConfig{Ipv4Address: "192.0.2.10", Ipv4PrefixLength: 24, Ipv4Gateway: "192.0.2.1", DnsServers: []string{"192.0.2.53"}, Mtu: 1400}
+	if got := listInterfaces(t, api).stdout; !strings.Contains(got, "IPv4 gateway") || strings.Contains(got, "IPv6 address") || strings.Contains(got, "More IPv4") {
+		t.Fatalf("IPv4 only:\n%s", got)
+	}
+
 	requireText(t, "no interfaces", listInterfaces(t, &interfacesAPI{}).stdout, "No interfaces found")
 }

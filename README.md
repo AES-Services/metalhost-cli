@@ -119,6 +119,37 @@ metalhost apply --kind disk -f disk.yaml
 
 With a `name` in the file, only what differs is sent. Fields you leave out stay, and an empty value clears a field. Without a `name`, it creates a new resource. A file holds one document. A VM is created with `metalhost vm apply -f FILE`.
 
+## Install a VM from an ISO
+
+When there is no image for the system you want, install it yourself from an ISO. Put the ISO in your organization's library first:
+
+```sh
+metalhost baremetal iso from-url --url https://example.com/installer.iso --wait --wait-timeout 1h
+metalhost baremetal iso list
+```
+
+Then create a VM that starts from it, and open the console:
+
+```sh
+metalhost vm create --hostname web-1 --vcpus 4 --ram-gib 16 --cpu-class cascadelake \
+  --install-iso installer.iso --disk-size-gib 50 --wait
+metalhost vm console web-1 --type vnc
+```
+
+The VM gets an empty boot disk and starts from the ISO until that disk has a system. The ISO may have to be copied to the datacenter first, so `--wait` waits for up to an hour here. The console is also on the VM's page in the web app, where you need no VNC client.
+
+The installer creates the users. An SSH key, a password or `--user-data` in `vm create` is used only if the system you install runs cloud-init. If it does not, `metalhost vm network interfaces --vm web-1` shows the network settings to enter by hand.
+
+When the system is installed, unmount the ISO in the VM and eject it:
+
+```sh
+metalhost vm eject-iso web-1 --wait
+```
+
+After that, the ISO cannot be inserted into this VM again. Before that, the VM cannot be cloned or backed up as a whole.
+
+An ISO can have up to 16 GiB, and a library up to 5 ISOs. The ISO has to start in BIOS mode, and Windows is not supported. `metalhost catalog datacenter list` shows which datacenters take ISOs. The [guide](https://metalhost.com/docs/dashboard/guides/vms-install-iso) goes through an installation step by step.
+
 ## Private networks
 
 A VPC is a private network of your project. A subnet of it becomes a network that VMs can join in one datacenter:

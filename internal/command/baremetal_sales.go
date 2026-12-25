@@ -478,6 +478,9 @@ func blockerTexts(blockers []*baremetalv1.BareMetalOrderBlocker) []string {
 	return out
 }
 
+// noRemoteConsole says what it means that a server has none, before anybody orders it.
+const noRemoteConsole = "none. If you can no longer sign in to the server, only a reinstall helps, and that wipes its OS disk"
+
 // writeOrderSummary prints what an order is for, costs and commits to. setup is how the server is set
 // up, when that was asked for too.
 func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse, setup [][2]string) error {
@@ -490,7 +493,7 @@ func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse
 		pairs = append(pairs, [2]string{"Parts", summary})
 	}
 	if p.GetSku().GetRemoteConsole() == baremetalv1.RemoteConsole_REMOTE_CONSOLE_NONE {
-		pairs = append(pairs, [2]string{"Remote console", "none. If you can no longer sign in to the server, only a reinstall helps, and that wipes its OS disk"})
+		pairs = append(pairs, [2]string{"Remote console", noRemoteConsole})
 	}
 	pairs = append(pairs, setup...)
 	pairs = append(pairs,
@@ -681,7 +684,7 @@ not; it never orders twice.`,
 	}
 	f.addFlags(cmd)
 	fl := cmd.Flags()
-	fl.StringVar(&f.osImage, "os-image", defaultOSImage, "image id of the operating system to install, like debian-12 for Debian 12. The order page of the web app shows the systems on offer")
+	fl.StringVar(&f.osImage, "os-image", defaultOSImage, "image id of the operating system to install, like debian-12 for Debian 12. \"metalhost vm image list\" lists the images, and the order page of the web app shows the systems on offer")
 	fl.StringVar(&f.hostname, "hostname", "", "cloud-init hostname")
 	fl.StringVar(&f.user, "user", defaultLoginUser, "login user to create")
 	fl.StringSliceVar(&f.sshKeyNames, "ssh-key-name", nil, "SSH key of the project that may log in, by its name from metalhost get ssh-key (repeatable; required without --user-data-file)")
@@ -1380,6 +1383,11 @@ func bmQuotesCommand(opts *rootOptions) *cobra.Command {
 			}
 			if lines := quoteStock(quote); len(lines) > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "\nNot all servers of a line are available at the same time:\n%s\n", bullets(lines))
+			}
+			for _, l := range quote.GetLines() {
+				if quote.GetState() == baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT && l.GetRemoteConsole() == baremetalv1.RemoteConsole_REMOTE_CONSOLE_NONE {
+					fmt.Fprintf(cmd.ErrOrStderr(), "\nRemote console of %s: %s\n", l.GetSkuDisplayName(), noRemoteConsole)
+				}
 			}
 			if text := quoteAcceptance(cmd, client, cc.profile.Endpoint, quote); text != "" {
 				fmt.Fprintf(cmd.ErrOrStderr(), "\n%s\n", text)

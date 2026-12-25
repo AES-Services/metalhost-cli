@@ -33,6 +33,8 @@ func vmApplyCommand(opts *rootOptions) *cobra.Command {
 			"Such a VM is bought once for each metadata.name in a project: applying the manifest again shows\n" +
 			"the first create. To buy another VM with the same name, pass a new --idempotency-key.\n" +
 			"The price of the whole term is shown before it is charged.\n\n" +
+			"To install a VM from an ISO, give spec.boot.install_iso the object key that `metalhost baremetal iso list`\n" +
+			"shows, and spec.boot.disk_gib. See `metalhost vm create --help`.\n\n" +
 			"Example:\n  metalhost vm apply -f vm.yaml",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(file) == "" {
@@ -69,6 +71,7 @@ func vmApplyCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			prepareISOInstall(cmd, ctx, manifest.GetSpec())
 			if err := approvePurchase(cmd, ctx, yes, manifest); err != nil {
 				return err
 			}

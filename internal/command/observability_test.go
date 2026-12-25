@@ -190,3 +190,21 @@ func TestGuestEnrollmentDoesNotPerformPowerOperations(t *testing.T) {
 		t.Fatalf("unexpected calls: %v", calls)
 	}
 }
+
+// Only PromQL takes the metrics of load balancers, so they are not mixed with those of VMs.
+func TestMetricsCatalogShowsLoadBalancerMetrics(t *testing.T) {
+	const vms = `"metrics":[{"id":"cpu_percent","displayName":"CPU","unit":"%"}]`
+	api := newFakeAPI(t, map[string][]string{"ListMetricDescriptors": {`{` + vms + `,"loadBalancerMetrics":[{"id":"example_lb_connections","description":"Open connections."}]}`}})
+	first, second, _ := strings.Cut(api.run(t, "monitoring", "catalog").stdout, "\nLoad balancer metrics")
+	requireText(t, "VMs", first, "cpu_percent")
+	requireText(t, "load balancers", second, "metalhost monitoring promql", "example_lb_connections", "Open connections.")
+	if strings.Contains(first, "example_lb_connections") || strings.Contains(second, "cpu_percent") {
+		t.Fatalf("table:\n%s%s", first, second)
+	}
+	requireText(t, "json", api.run(t, "monitoring", "catalog", "-o", "json").stdout, `"loadBalancerMetrics"`)
+
+	api.answer("ListMetricDescriptors", `{`+vms+`}`)
+	if got := api.run(t, "monitoring", "catalog").stdout; strings.Contains(got, "Load balancer") || !strings.Contains(got, "cpu_percent") {
+		t.Fatalf("without load balancer metrics:\n%s", got)
+	}
+}
