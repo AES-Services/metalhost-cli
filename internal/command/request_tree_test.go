@@ -83,8 +83,8 @@ func TestNewRequestIDIsUUIDv4(t *testing.T) {
 	}
 }
 
-// Every October command resolves to a registered RPC descriptor.
-func TestOctoberCommandsResolve(t *testing.T) {
+// Every request command resolves to a registered RPC descriptor.
+func TestRequestCommandsResolve(t *testing.T) {
 	root := NewRootCommand()
 	for _, path := range [][]string{
 		{"vpc", "subnet", "attach"}, {"public-ip", "reserve"}, {"load-balancer", "create"},

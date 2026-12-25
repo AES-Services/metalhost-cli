@@ -62,7 +62,7 @@ var requestFlagHelp = map[string]string{
 	"keep":                   "keep the address reserved for you; it goes on being billed",
 	"release":                "give the address up, also when it was reserved",
 	"make-main":              "make it the main address of the VM",
-	"permission":             "permission (repeatable); `automation capabilities` lists them",
+	"permission":             `permission (repeatable); "metalhost automation capabilities" lists them`,
 	"event":                  "event type (repeatable)",
 	"expires-at":             "when it expires: a date, or 2027-01-31T12:00:00Z",
 	"from":                   "start: a date, or 2027-01-31T12:00:00Z",

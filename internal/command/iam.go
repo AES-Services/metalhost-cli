@@ -585,7 +585,7 @@ func newInvitesCommand(opts *rootOptions) *cobra.Command {
 		return writeDone(ctx, resp.Msg, "Revoked the invite of %s.", pending[i].GetEmail())
 	}}
 	revoke.Flags().StringVar(&revokeOrg, "org", "", "organization (defaults to --org / profile / METALHOST_ORGANIZATION)")
-	revoke.Flags().StringVar(&revokeInviteID, "invite-id", "", "invite id from `invites list` (required)")
+	revoke.Flags().StringVar(&revokeInviteID, "invite-id", "", `invite ID, as "metalhost iam invites list" shows it (required)`)
 	cmd.AddCommand(revoke)
 
 	// Invites addressed to the signed-in user (the recipient side), distinct from the org-admin

@@ -134,7 +134,7 @@ var requestInfos = map[string]requestInfo{
 	"QuoteDiskResize":           {short: "Show what a disk would cost at another size", argument: "disk_name", required: []string{"new_size_gib"}},
 	"ListVMUtilization":         {short: "Show how busy the VMs of a project are"},
 	"GetFileShare":              {short: "Show a file share"},
-	"RequestQuotaIncrease": {short: "Ask for a higher quota", argument: "quota_key", required: []string{"to_value"}, help: map[string]string{"quota": "which quota, as `metalhost quota list` shows it"},
+	"RequestQuotaIncrease": {short: "Ask for a higher quota", argument: "quota_key", required: []string{"to_value"}, help: map[string]string{"quota": `which quota, as "metalhost quota list" shows it`},
 		example: `  metalhost quota request compute.vcpus --to 64 --reason "load test in January"`},
 	"ListMyQuotaRequests": {short: "List your quota requests and what became of them"},
 	"ListProjectMembers":  {short: "List who can use a project"},
@@ -154,6 +154,8 @@ var requestInfos = map[string]requestInfo{
 	"GetActivePromotion":       {short: "Show the promotion credit that is left"},
 
 	// Webhooks and sign-in
+	"CreateSubscription": {short: "Create a webhook and write its secret to a file", required: []string{"name", "endpoint_url"}, help: map[string]string{"name": "a name for the new webhook, such as builds"}, example: `
+  metalhost webhook create-from-file --name builds --url https://hooks.example.com/metalhost --event "compute.vm.*" --secret-file webhook-secret`},
 	"RotateSubscriptionSecret": {short: "Give a webhook a new signing secret", prepare: fromCurrentAs("GetSubscription", "subscription", map[string]string{"expected_secret_version": "secret_version"}),
 		help: map[string]string{"overlap-seconds": "how long the old secret stays valid, up to 86400 (default: it stops at once)"}},
 	"RegenerateRecoveryCodes": {short: "Replace your recovery codes; the old ones stop working", argument: "totp_code", help: map[string]string{"totp-code": "the current code of your authenticator app"}},
@@ -194,7 +196,7 @@ var requestInfos = map[string]requestInfo{
 	"ListMetricDescriptors": {short: "List the metrics that VMs and load balancers have"},
 	"ListVMMonitoring":      {short: "List the VMs of a project and whether metrics arrive"},
 	"QueryVMMonitoring": {short: "Show the measurements of a VM", required: []string{"metric_ids"}, prepare: lastHour,
-		help:    map[string]string{"metric": "metric ID (up to 8, repeatable); `monitoring catalog` lists them", "from": "start: a date, or 2027-01-31T12:00:00Z (default: an hour before the end)", "to": "end (default: now)"},
+		help:    map[string]string{"metric": `metric ID (up to 8, repeatable); "metalhost monitoring catalog" lists them`, "from": "start: a date, or 2027-01-31T12:00:00Z (default: an hour before the end)", "to": "end (default: now)"},
 		example: `  metalhost monitoring query web-1 --metric cpu.usage --metric memory.usage`},
 	"GetEnhancedMonitoring": {short: "Show whether monitoring inside a VM is set up"},
 	"EnableEnhancedMonitoring": {short: "Allow monitoring inside a VM", long: "This never stops or starts the VM. When the status says that a restart is required, stop the VM first, run this with --confirm-device-attachment, and start it again.",

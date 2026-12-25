@@ -737,7 +737,7 @@ func bmISODeleteCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "project whose org owns the library (defaults to active profile project)")
-	cmd.Flags().StringVar(&objectKey, "object-key", "", "ISO object key (from `iso list`) (required)")
+	cmd.Flags().StringVar(&objectKey, "object-key", "", `ISO object key, as "metalhost baremetal iso list" shows it (required)`)
 	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
 	_ = cmd.MarkFlagRequired("object-key")
 	return cmd
@@ -768,7 +768,7 @@ func bmISOAttachCommand(opts *rootOptions) *cobra.Command {
 			return ctx.write(unwrapSingleResource(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&objectKey, "object-key", "", "ISO object key (from `iso list`) (required)")
+	cmd.Flags().StringVar(&objectKey, "object-key", "", `ISO object key, as "metalhost baremetal iso list" shows it (required)`)
 	_ = cmd.MarkFlagRequired("object-key")
 	return cmd
 }
