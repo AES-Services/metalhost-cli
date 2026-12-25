@@ -637,6 +637,7 @@ var listColumns = map[protoreflect.FullName][]string{
 		"id", "state", "snapshot.rule_name=RULE", "snapshot.severity=SEVERITY", "vm_display_name=VM", "load_balancer_display_name=LOAD_BALANCER", "opened_at_unix", "closed_at_unix", "acknowledged_by",
 	},
 	"aes.monitoring.v1.IncidentTransition": {"create_time_unix=AT", "kind", "principal", "snapshot.value=VALUE"},
+	"aes.monitoring.v1.MetricQuality":      {"metric_id=METRIC", "status", "observed_at_unix=LAST_SAMPLE"},
 	"aes.monitoring.v1.MetricDescriptor":   {"id", "display_name", "unit", "source", "description"},
 	"aes.support.v1.Ticket": {
 		"name", "subject", "status", "priority", "category", "created_at", "last_activity_at",

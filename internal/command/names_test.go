@@ -118,8 +118,9 @@ func TestDeleteSaysWhatHappens(t *testing.T) {
 	t.Run("VM keeps its disks", func(t *testing.T) {
 		asTerminal(t, true)
 		api := newFakeAPI(t, map[string][]string{
-			"GetVirtualMachine": {`{"virtualMachine":{"name":"virtual-machines/1","projectName":"projects/p","bootDisk":"projects/p/disks/1"}}`},
-			"ListDisks":         {`{"disks":[{"name":"projects/p/disks/1","displayName":"root","sizeGib":10,"attachedVm":"virtual-machines/1"}]}`},
+			"GetVirtualMachine":    {`{"virtualMachine":{"name":"virtual-machines/1","projectName":"projects/p","bootDisk":"projects/p/disks/1"}}`},
+			"ListDisks":            {`{"disks":[{"name":"projects/p/disks/1","displayName":"root","sizeGib":10,"attachedVm":"virtual-machines/1"}]}`},
+			"DeleteVirtualMachine": {`{}`},
 		})
 		api.stdin = "n\n"
 		got := api.run(t, "delete", "vm", "virtual-machines/1")
@@ -127,6 +128,17 @@ func TestDeleteSaysWhatHappens(t *testing.T) {
 			t.Fatalf("code %d, calls %+v", got.code, api.calls)
 		}
 		requireText(t, "stderr", got.stderr, "These disks are kept, and they are still billed", "root, 10 GiB")
+
+		got = api.run(t, "delete", "vm", "virtual-machines/1", "--yes", "--delete-disks")
+		if sent := api.sent("DeleteVirtualMachine"); got.code != 0 || len(sent) != 1 || !strings.Contains(sent[0].body, `"deleteAttachedDisks":true`) {
+			t.Fatalf("code %d, sent %v\n%s", got.code, sent, got.stderr)
+		}
+	})
+	t.Run("disks of something else", func(t *testing.T) {
+		api := newFakeAPI(t, map[string][]string{"ListVpcs": {`{"vpcs":[{"name":"projects/p/vpcs/1","displayName":"web"}]}`}})
+		if got := api.run(t, "delete", "vpc", "web", "--yes", "--delete-disks"); got.code != exitInvalid || len(api.sent("DeleteVpc")) != 0 {
+			t.Fatalf("code %d, calls %+v", got.code, api.calls)
+		}
 	})
 }
 

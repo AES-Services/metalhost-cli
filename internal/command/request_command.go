@@ -383,8 +383,15 @@ func (r *oneRequest) writeMeasurements(answer proto.Message) error {
 		return err
 	}
 	var rows [][]string
+	measured := map[string]bool{}
 	for _, series := range resp.GetSeries() {
+		measured[series.GetMetricId()] = true
 		rows = append(rows, append([]string{series.GetMetricId(), seriesText(series.GetDimensions())}, sampleCells(series.GetSamples(), 0)...))
+	}
+	for _, quality := range resp.GetQuality() {
+		if len(rows) > 0 && !measured[quality.GetMetricId()] {
+			fmt.Fprintf(r.cmd.ErrOrStderr(), "No measurements of %s: %s.\n", quality.GetMetricId(), strings.ToLower(strings.ReplaceAll(quality.GetStatus(), "_", " ")))
+		}
 	}
 	return r.cc.writeRows(answer, []string{"METRIC", "OF", "LATEST", "MIN", "AVERAGE", "MAX", "SAMPLES", "LAST_SAMPLE(UTC)"}, rows)
 }

@@ -199,13 +199,13 @@ var deleteCommands = map[string]string{
 }
 
 func newDeleteCommand(opts *rootOptions) *cobra.Command {
-	var yes bool
+	var yes, deleteDisks bool
 	cmd := &cobra.Command{
 		Use:   "delete KIND NAME",
 		Short: "Delete a resource by name",
 		Long: `Delete a resource by name. It does what the delete command of that kind does, for example
 "metalhost vm delete NAME". A deleted VM leaves its disks, and they are still billed; to delete them
-too, use "metalhost vm delete NAME --delete-disks".`,
+too, add --delete-disks.`,
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: verbCompletion(opts),
 		Example: examples(`
@@ -229,11 +229,20 @@ too, use "metalhost vm delete NAME --delete-disks".`,
 					return err
 				}
 			}
+			if deleteDisks {
+				if own.Flags().Lookup("delete-disks") == nil {
+					return refuse("--delete-disks is only for `metalhost delete vm`")
+				}
+				if err := own.Flags().Set("delete-disks", "true"); err != nil {
+					return err
+				}
+			}
 			own.SetContext(cmd.Context())
 			return own.RunE(own, args[1:])
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "skip the question")
+	cmd.Flags().BoolVar(&deleteDisks, "delete-disks", false, "with a VM, also delete its disks and everything on them")
 	return cmd
 }
 
