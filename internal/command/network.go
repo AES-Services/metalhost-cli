@@ -50,7 +50,7 @@ func newTenantNetworkCommand(opts *rootOptions) []*cobra.Command {
 			return err
 		}
 		if subnet == "" {
-			return refuse("--subnet is required (a VPC subnet resource name, e.g. projects/p/vpcs/v/subnets/s)")
+			return refuse("--subnet is required (`metalhost vpc subnet list --vpc VPC` lists them)")
 		}
 		if region == "" {
 			region = ctx.profile.Region
@@ -78,7 +78,7 @@ func newTenantNetworkCommand(opts *rootOptions) []*cobra.Command {
 		return ctx.write(resp.Msg)
 	}}
 	create.Flags().StringVar(&createProject, "project", "", "project")
-	create.Flags().StringVar(&subnet, "subnet", "", "VPC subnet resource name (required)")
+	create.Flags().StringVar(&subnet, "subnet", "", "VPC subnet to make the network from (required)")
 	create.Flags().StringVar(&region, "region", "", "datacenter, e.g. datacenters/us-dal-1 (defaults to profile region)")
 	create.Flags().StringVar(&display, "display-name", "", "display name")
 	create.Flags().StringVar(&requestID, "request-id", "", "UUID that makes retries idempotent (generated when empty)")
@@ -179,7 +179,7 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 	create.Flags().StringVar(&createAction, "action", "", "allow (default) | deny")
 	create.Flags().StringVar(&createFamily, "ip-family", "", "ipv4 | ipv6 | both (default: the rule's sources decide)")
 	create.Flags().Int32Var(&createPriority, "priority", 0, "rule priority; lower numbers are evaluated first (0 = default)")
-	create.Flags().StringVar(&createForwardIP, "forward-public-ip", "", "public IPv4 attached to the VM; ports become PUBLIC:VM forwarding")
+	create.Flags().StringVar(&createForwardIP, "forward-public-ip", "", "public IP attached to the VM, by its address or name; ports become PUBLIC:VM forwarding")
 	create.Flags().StringVar(&createRequestID, "request-id", "", "UUID that makes retries idempotent (generated when empty)")
 	create.Flags().StringSliceVar(&fwLabelPairs, "label", nil, "labels as key=value (repeatable)")
 	create.Flags().StringSliceVar(&fwAnnotationPairs, "annotation", nil, "annotations as key=value (repeatable)")

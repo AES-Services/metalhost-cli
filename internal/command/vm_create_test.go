@@ -326,3 +326,124 @@ func TestApplyTakesOneVMWithABootSource(t *testing.T) {
 		t.Fatalf("one VM between separators: code %d:\n%s", got.code, got.stderr)
 	}
 }
+
+func TestCreateLeavesSSHOpenOnlyWhenWanted(t *testing.T) {
+	size := []string{"vm", "create", "--vcpus", "1", "--ram-gib", "2", "--cpu-class", "c", "--image", "i", "--disk-size-gib", "10"}
+	for flag, want := range map[string]string{"": "", "--allow-ssh=false": `"allowSsh":false`, "--allow-ssh": `"allowSsh":true`} {
+		api := newFakeAPI(t, map[string][]string{"CreateVirtualMachine": {`{}`}})
+		args := size
+		if flag != "" {
+			args = append(append([]string{}, size...), flag)
+		}
+		if got := api.run(t, args...); got.code != 0 {
+			t.Fatal(got.stderr)
+		}
+		body := api.only(t, "CreateVirtualMachine").body
+		if !strings.Contains(body, want) || want == "" && strings.Contains(body, "allowSsh") {
+			t.Fatalf("%q sent %s", flag, body)
+		}
+	}
+	api := newFakeAPI(t, map[string][]string{})
+	requireCode(t, api.run(t, append(append([]string{}, size...), "--allow-ssh", "--private-only")...), 2)
+}
+
+func TestCreateReadsTheGenerationOfAReservedAddress(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"CreateVirtualMachine": {`{}`}, "GetPublicIp": {`{"publicIp":{"generation":"7"}}`},
+		"ListPublicIps": {`{"publicIps":[{"name":"projects/p/public-ips/1","ipAddress":"203.0.113.7"}]}`}})
+	size := []string{"vm", "create", "--vcpus", "1", "--ram-gib", "2", "--cpu-class", "c", "--image", "i", "--disk-size-gib", "10", "--public-ip", "203.0.113.7"}
+	got := api.run(t, size...)
+	if got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "CreateVirtualMachine").body, `"publicIpName":"projects/p/public-ips/1"`, `"expectedPublicIpGeneration":"7"`)
+	requireText(t, "stderr", got.stderr, "--public-ip-generation 7", "--idempotency-key")
+
+	if got := api.run(t, append(size, "--public-ip-generation", "5")...); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the retry", api.sent("CreateVirtualMachine")[1].body, `"expectedPublicIpGeneration":"5"`)
+}
+
+func TestResizeKeepsTheClassOfTheVM(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"GetVirtualMachine": {`{"virtualMachine":{"name":"virtual-machines/1","cpuClass":"cascadelake"}}`},
+		"QuoteVirtualMachineResize": {`{}`}, "ResizeVirtualMachine": {`{}`}})
+	if got := api.run(t, "vm", "resize", "virtual-machines/1", "--vcpus", "4", "--ram-gib", "8", "--yes"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "ResizeVirtualMachine").body, `"cpuClass":"cascadelake"`)
+}
+
+func TestForwardingTakesTheAddress(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"CreateFirewallRule": {`{}`}, "ListPublicIps": {`{"publicIps":[{"name":"projects/p/public-ips/1","ipAddress":"203.0.113.7"}]}`}})
+	if got := api.run(t, "firewall", "create", "--vm", "virtual-machines/1", "--port", "2222:22/tcp", "--forward-public-ip", "203.0.113.7"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "CreateFirewallRule").body, `"forwardingPublicIp":"projects/p/public-ips/1"`)
+}
+
+func TestAWebhookTakesAShortName(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"CreateSubscription": {`{"secret":"s"}`}})
+	if got := api.run(t, "webhook", "create", "--name", "builds", "--url", "https://hooks.example.com/x", "--event", "compute.vm.*"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	if got := api.run(t, "webhook", "create-from-file", "--name", "builds", "--url", "https://hooks.example.com/x", "--secret-file", filepath.Join(t.TempDir(), "secret")); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	for _, call := range api.sent("CreateSubscription") {
+		requireText(t, "the request", call.body, `"name":"webhook-subscriptions/builds"`)
+	}
+}
+
+func TestARetryWithAReservedAddressNamesItsGeneration(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"CreateVirtualMachine": {refusal + "unavailable connection lost", refusal + "aborted Idempotency-Key was already used with a different VM request"},
+		"GetPublicIp": {`{"publicIp":{"generation":"7"}}`, `{"publicIp":{"generation":"8"}}`}})
+	args := []string{"vm", "create", "--vcpus", "1", "--ram-gib", "2", "--cpu-class", "c", "--image", "i", "--disk-size-gib", "10",
+		"--public-ip", "projects/p/public-ips/1", "--idempotency-key", "k"}
+	lost := api.run(t, args...)
+	requireCode(t, lost, exitUnavailable)
+	requireText(t, "the lost answer", lost.stderr, "--idempotency-key k", "Add --public-ip-generation 7 as well")
+
+	refused := api.run(t, args...)
+	if refused.code == 0 {
+		t.Fatal("a refused create must fail")
+	}
+	requireText(t, "the refusal", refused.stderr, "add the --public-ip-generation that it printed", "metalhost vm list")
+
+	stated := api.run(t, append(args, "--public-ip-generation", "7")...)
+	if strings.Contains(stated.stderr, "that it printed") {
+		t.Fatalf("the generation was given:\n%s", stated.stderr)
+	}
+}
+
+func TestCreateRefusesAnAddressItCannotTake(t *testing.T) {
+	size := []string{"vm", "create", "--vcpus", "1", "--ram-gib", "2", "--cpu-class", "c", "--image", "i", "--disk-size-gib", "10", "--public-ip", "projects/p/public-ips/1"}
+	api := newFakeAPI(t, map[string][]string{"GetPublicIp": {`{"publicIp":{}}`}})
+	got := api.run(t, size...)
+	requireCode(t, got, 2)
+	requireText(t, "stderr", got.stderr, "this address is not reserved")
+	for _, generation := range []string{"0", "-3"} {
+		api := newFakeAPI(t, nil)
+		requireCode(t, api.run(t, append(append([]string{}, size...), "--public-ip-generation", generation)...), 2)
+		if len(api.calls) != 0 {
+			t.Fatalf("sent %v", api.calls)
+		}
+	}
+}
+
+func TestResizeOfAVMWithoutAClass(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"GetVirtualMachine": {`{"virtualMachine":{"name":"virtual-machines/1"}}`}})
+	got := api.run(t, "vm", "resize", "virtual-machines/1", "--vcpus", "4", "--ram-gib", "8", "--yes")
+	requireCode(t, got, 2)
+	requireText(t, "stderr", got.stderr, "Give it with --cpu-class")
+	api.only(t, "GetVirtualMachine")
+}
+
+func TestAWebhookNameIsLookedUpAtTheGivenAPI(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"UpdateSubscription": {`{}`},
+		"ListSubscriptions": {`{"subscriptions":[{"name":"webhook-subscriptions/builds"}]}`}})
+	got := runCLI(t, "", "--project", "projects/p", "webhook", "update", "builds", "--endpoint", api.url, "--url", "https://hooks.example.com/x")
+	if got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "UpdateSubscription").body, `"name":"webhook-subscriptions/builds"`, `"endpointUrl":"https://hooks.example.com/x"`)
+}

@@ -328,7 +328,7 @@ var namedFlags = map[string]string{
 var flagsOfCommands = map[string]map[string]string{
 	"storage backup-schedule create":               {"target": "backup-target"},
 	"storage backup-schedule list":                 {"target": "backup-target"},
-	"firewall create":                              {"destination": ""}, // a range of addresses
+	"firewall create":                              {"destination": "", "forward-public-ip": "public-ip"}, // a range of addresses
 	"vm create":                                    {"ssh-key-name": "ssh-key", "boot-disk-name": "disk"},
 	"vm from-backup":                               {"ssh-key-name": "ssh-key"},
 	"vm clone":                                     {"source": "vm"},
@@ -575,6 +575,7 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 			return typed, nil
 		}
 		if cc == nil {
+			apiEndpoint(cmd, opts)
 			var err error
 			if cc, err = loadCommandContext(opts); err != nil {
 				return "", err

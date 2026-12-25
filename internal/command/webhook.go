@@ -2,6 +2,7 @@ package command
 
 import (
 	"fmt"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -84,19 +85,33 @@ func (f *webhookURL) addFlags(cmd *cobra.Command, usage string) {
 	_ = cmd.Flags().MarkHidden("endpoint")
 }
 
+// apiEndpoint makes an --endpoint that is given together with --url choose the API. It has to run
+// before anything is asked there.
+func apiEndpoint(cmd *cobra.Command, opts *rootOptions) {
+	if endpoint := cmd.Flags().Lookup("endpoint"); endpoint != nil && endpoint.Changed && cmd.Flags().Changed("url") {
+		opts.endpoint = endpoint.Value.String()
+	}
+}
+
 // resolve returns the URL that was given, if one was. It has to run before the API is chosen.
 func (f *webhookURL) resolve(cmd *cobra.Command, opts *rootOptions) (string, bool) {
-	switch endpoint := cmd.Flags().Changed("endpoint"); {
+	apiEndpoint(cmd, opts)
+	switch {
 	case cmd.Flags().Changed("url"):
-		if endpoint {
-			opts.endpoint = f.endpoint
-		}
 		return f.url, true
-	case endpoint:
+	case cmd.Flags().Changed("endpoint"):
 		fmt.Fprintf(cmd.ErrOrStderr(), "The webhook will call %s. --endpoint is the old name of --url here; use --url.\n", f.endpoint)
 		return f.endpoint, true
 	}
 	return "", false
+}
+
+// webhookName completes the name that a person chose for a new webhook.
+func webhookName(name string) string {
+	if name == "" || strings.Contains(name, "/") {
+		return name
+	}
+	return "webhook-subscriptions/" + name
 }
 
 func newWebhookCreateCommand(opts *rootOptions) *cobra.Command {
@@ -125,6 +140,7 @@ func newWebhookCreateCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			name = webhookName(name)
 			resp, err := client.CreateSubscription(cmd.Context(), connect.NewRequest(&webhooksv1.CreateSubscriptionRequest{
 				Name:        name,
 				ProjectName: projectName,
@@ -140,7 +156,7 @@ func newWebhookCreateCommand(opts *rootOptions) *cobra.Command {
 			return writeSecret(ctx, resp.Msg, resp.Msg.GetSecret())
 		},
 	}
-	cmd.Flags().StringVar(&name, "name", "", "name of the subscription, such as webhook-subscriptions/builds (one is made when you give none)")
+	cmd.Flags().StringVar(&name, "name", "", "name of the subscription, such as acme-builds. No other webhook at Metalhost can have the same one, and the name of a deleted webhook stays taken (one is made when you give none)")
 	cmd.Flags().StringVar(&project, "project", "", "project (defaults to active project)")
 	target.addFlags(cmd, "https address that gets the events (required)")
 	cmd.Flags().StringSliceVar(&events, "event", nil, webhookEventHelp)

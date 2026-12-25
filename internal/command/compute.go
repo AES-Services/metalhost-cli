@@ -25,7 +25,7 @@ func newComputeCommand(opts *rootOptions) *cobra.Command {
   metalhost vm get virtual-machines/ID
   metalhost vm image list
   metalhost vm create --vcpus 4 --ram-gib 16 --cpu-class cascadelake \
-      --image ubuntu-24-04 --disk-size-gib 40 --ssh-key-name projects/p/ssh-keys/laptop
+      --image ubuntu-24-04 --disk-size-gib 40 --ssh-key-name laptop
   metalhost vm apply -f vm.yaml
   metalhost vm delete virtual-machines/ID`),
 	}
@@ -88,7 +88,7 @@ func newVMCommands(opts *rootOptions) []*cobra.Command {
 		network, billingModeRaw, cpuClass        string
 		publicIPName, createKey                  string
 		publicIPGeneration                       int64
-		privateOnly                              bool
+		privateOnly, allowSSH                    bool
 		securityGroups                           []string
 		sshKeyNames, labelPairs, annotationPairs []string
 		diskSize, vcpus, ramGib, gpuCount        int32
@@ -100,9 +100,13 @@ func newVMCommands(opts *rootOptions) []*cobra.Command {
 A VM is billed by the hour unless --billing-mode is a monthly one. A monthly VM is paid for in
 advance: the price of the whole term is shown, and charged when the VM is created.
 
-To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password.`, Example: examples(`
+To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password.
+
+SSH (TCP port 22) of a new VM is open to every address, by an ordinary firewall rule that you can
+delete. With --allow-ssh=false the VM starts without that rule, and "metalhost firewall create" opens
+the port for your own address. A VM with --private-only never has the rule.`, Example: examples(`
   metalhost vm create --vcpus 4 --ram-gib 16 --cpu-class cascadelake \
-      --image ubuntu-24-04 --disk-size-gib 40 --ssh-key-name projects/p/ssh-keys/laptop
+      --image ubuntu-24-04 --disk-size-gib 40 --ssh-key-name laptop
   metalhost catalog capacity    # the CPU classes
   metalhost vm image list       # the images
   metalhost catalog pricing quote --vcpus 4 --ram-gib 16 --cpu-class cascadelake --boot-disk-gib 40`), RunE: func(cmd *cobra.Command, _ []string) error {
@@ -154,12 +158,21 @@ To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password
 		if assignPubIPv4 && publicIPName != "" {
 			return refuse("use either --assign-public-ipv4 (new address) or --public-ip (reserved address), not both")
 		}
-		if publicIPName != "" && publicIPGeneration <= 0 {
-			return refuse("--public-ip-generation is required with --public-ip (see `metalhost public-ip get`)")
+		if privateOnly && allowSSH && cmd.Flags().Changed("allow-ssh") {
+			return refuse("--allow-ssh cannot be combined with --private-only: nothing outside the private network reaches such a VM")
+		}
+		readGeneration := publicIPName != "" && !cmd.Flags().Changed("public-ip-generation")
+		if publicIPName != "" && !readGeneration && publicIPGeneration < 1 {
+			return refuse("--public-ip-generation must be at least 1 (without it, the command reads the current one)")
 		}
 
 		if passwordStdin {
 			if password, err = passwordFrom(cmd.InOrStdin()); err != nil {
+				return err
+			}
+		}
+		if readGeneration {
+			if publicIPGeneration, err = publicIPGenerationNow(cmd, ctx, publicIPName); err != nil {
 				return err
 			}
 		}
@@ -209,6 +222,10 @@ To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password
 			},
 		}
 
+		if cmd.Flags().Changed("allow-ssh") {
+			manifest.Spec.Network.AllowSsh = &allowSSH
+		}
+
 		if err := approvePurchase(cmd, ctx, yes, manifest); err != nil {
 			return err
 		}
@@ -223,23 +240,24 @@ To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password
 	create.Flags().Int32Var(&gpuCount, "gpu-count", 0, "number of GPUs to attach (with --gpu-model)")
 	create.Flags().StringVar(&image, "image", "", "image to install, e.g. ubuntu-24-04 (\"metalhost vm image list\" lists them; alternative to --boot-url)")
 	create.Flags().StringVar(&bootURL, "boot-url", "", "address of a raw boot image to install instead of --image")
-	create.Flags().StringVar(&bootDiskName, "boot-disk-name", "", "start from an existing disk, e.g. projects/p/disks/ID")
+	create.Flags().StringVar(&bootDiskName, "boot-disk-name", "", "start from an existing disk")
 	create.Flags().Int32Var(&diskSize, "disk-size-gib", 0, "boot disk size GiB (required with --image/--boot-url)")
 	create.Flags().StringVar(&hostname, "hostname", "", "VM hostname (DNS-1123 label, ≤63 chars; defaults to a UUID slug)")
 	create.Flags().BoolVar(&assignPubIPv4, "assign-public-ipv4", false, "allocate a public IPv4 from the DC pool")
-	create.Flags().StringVar(&network, "network", "", "network resource name from \"metalhost network list\" (defaults to the project's default network)")
+	create.Flags().StringVar(&network, "network", "", "network to join, from \"metalhost network list\" (defaults to the project's default network)")
 	create.Flags().StringVar(&publicIPName, "public-ip", "", "attach a reserved public IP (from \"metalhost public-ip list\") instead of allocating a new one")
-	create.Flags().Int64Var(&publicIPGeneration, "public-ip-generation", 0, "current generation of --public-ip (from \"metalhost public-ip get\")")
+	create.Flags().Int64Var(&publicIPGeneration, "public-ip-generation", 0, "generation of --public-ip that you expect, to retry a create (defaults to the current one)")
 	create.Flags().StringVar(&createKey, "idempotency-key", "", "reuse this key to retry a create whose result is not known; it does not create a second VM (a new key is made for each create)")
 	create.Flags().BoolVar(&privateOnly, "private-only", false, "no public IPv4 address; reachable only on the private network")
-	create.Flags().StringSliceVar(&securityGroups, "security-group", nil, "security group resource name to apply (repeatable)")
+	create.Flags().BoolVar(&allowSSH, "allow-ssh", true, "open SSH (TCP port 22) to every address; false leaves out that firewall rule")
+	create.Flags().StringSliceVar(&securityGroups, "security-group", nil, "security group to apply (repeatable)")
 	create.Flags().StringVar(&linuxUser, "user", "", "login username to create (default ubuntu when keys/password given)")
 	create.Flags().StringVar(&password, "password", "", "login password for --user. It stays in your shell history: to avoid that, use --password-stdin")
 	create.Flags().BoolVar(&passwordStdin, "password-stdin", false, "read the login password for --user from standard input")
 	create.MarkFlagsMutuallyExclusive("password", "password-stdin")
 	create.Flags().BoolVar(&sudo, "sudo", true, "grant the user passwordless sudo")
 	create.Flags().StringVar(&sshKey, "ssh-key", "", "OpenSSH public key line (inline; alternative to --ssh-key-name)")
-	create.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s), e.g. projects/p/ssh-keys/laptop (repeatable)")
+	create.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key, from \"metalhost vm ssh-key list\" (repeatable)")
 	create.Flags().StringVar(&userData, "user-data", "", "cloud-init user-data, as the text itself (#cloud-config YAML). The login user from --user is added to it when it has a password or an SSH key; a MIME multipart document cannot be combined with one")
 	create.Flags().StringVar(&billingModeRaw, "billing-mode", "", "BILLING_MODE_HOURLY (default), BILLING_MODE_MONTHLY_1, monthly-3, monthly-6, monthly-12")
 	create.Flags().BoolVar(&autorenew, "autorenew", false, "auto-renew prepaid monthly term (ignored for hourly billing)")
@@ -278,9 +296,8 @@ A running VM is stopped, resized and started again, so it is offline for a short
 A VM that is paid for in advance can only grow until its term ends. The larger size is charged at
 once, for the rest of the term. The amount is shown first.
 
-A resize cannot move the VM to another CPU class: --cpu-class takes the class that
-"metalhost vm get NAME" shows. To change the class, back up the VM and restore the backup into
-a new VM:
+A resize cannot move the VM to another CPU class. To change the class, back up the VM and restore
+the backup into a new VM:
 
   metalhost vm backup create --vm NAME --display-name BACKUP_NAME
   metalhost vm from-backup --snapshot BACKUP --cpu-class CLASS --display-name NEW_NAME`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -288,12 +305,21 @@ a new VM:
 		if err != nil {
 			return err
 		}
-		if vcpus <= 0 || ramGib <= 0 || cpuClass == "" {
-			return refuse("--vcpus, --ram-gib, and --cpu-class are required")
+		if vcpus <= 0 || ramGib <= 0 {
+			return refuse("--vcpus and --ram-gib are required")
 		}
 		client, err := ctx.computeClient()
 		if err != nil {
 			return err
+		}
+		if cpuClass == "" {
+			vm, err := client.GetVirtualMachine(cmd.Context(), connect.NewRequest(&computev1.GetVirtualMachineRequest{Name: args[0]}))
+			if err != nil {
+				return err
+			}
+			if cpuClass = vm.Msg.GetVirtualMachine().GetCpuClass(); cpuClass == "" {
+				return refuse("nothing was sent: this VM does not say its CPU class. Give it with --cpu-class")
+			}
 		}
 		quote, err := client.QuoteVirtualMachineResize(cmd.Context(), connect.NewRequest(&computev1.QuoteVirtualMachineResizeRequest{Name: args[0], Vcpus: vcpus, RamGib: ramGib}))
 		if err != nil {
@@ -318,7 +344,7 @@ a new VM:
 	}}
 	cmd.Flags().Int32Var(&vcpus, "vcpus", 0, "new vCPU count (required)")
 	cmd.Flags().Int32Var(&ramGib, "ram-gib", 0, "new RAM GiB (required)")
-	cmd.Flags().StringVar(&cpuClass, "cpu-class", "", "CPU class that the VM has now (required)")
+	cmd.Flags().StringVar(&cpuClass, "cpu-class", "", "CPU class that the VM has now (it cannot be changed; defaults to that class)")
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "reuse this key to retry the same resize")
 	cmd.Flags().BoolVar(&yes, "yes", false, "pay for the larger size without asking")
 	return cmd
@@ -703,7 +729,7 @@ func vmFromBackupCommand(opts *rootOptions) *cobra.Command {
 	cmd.Flags().StringVar(&billingModeRaw, "billing-mode", "", "BILLING_MODE_HOURLY (default), BILLING_MODE_MONTHLY_1, …")
 	cmd.Flags().BoolVar(&autorenew, "autorenew", false, "auto-renew prepaid monthly term")
 	cmd.Flags().BoolVar(&assignPubIPv4, "assign-public-ipv4", false, "attach a public IPv4")
-	cmd.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key resource name(s)")
+	cmd.Flags().StringSliceVar(&sshKeyNames, "ssh-key-name", nil, "registered SSH key (repeatable)")
 	cmd.Flags().StringVar(&userData, "user-data", "", "cloud-init user data override")
 	return cmd
 }
