@@ -1,62 +1,91 @@
-# Scoped automation and GitHub Actions
+# Automation
 
-The September backend introduces scoped personal credentials, project service
-accounts and GitHub workload identity. These require an explicitly enabled
-environment and a coordinated backend release; a CLI/SDK version alone does not
-enable them. Managed GitHub runners are planned separately, not part of this
-authentication feature.
+Scripts and other programs need a key of their own. A key made here can do only what you allow, in one project. For your own work, `metalhost init` is enough.
 
-## What this CLI supports
-
-The command tree in `internal/command/root.go` and `auth_flows.go` is
-authoritative. The September branch implements `metalhost auth github`,
-`metalhost automation` and `metalhost monitoring`; the older v1.1.0-based
-checkout does not. Use a matching September CLI build and check its `--help`.
-See [the command reference and workflow example](OBSERVABILITY.md).
-`metalhost auth login --oidc github` is interactive human sign-in, not
-GitHub Actions workflow authentication. The HTTP examples and matching SDK
-remain alternatives that do not require the CLI helper.
-
-Existing resource commands can use a scoped credential through
-`METALHOST_API_KEY` where the requested RPC is on the backend's automation
-allowlist. Permission names do not grant an entire service. In particular,
-console access, IAM administration and arbitrary action submission are denied.
-Provisioning resources remains a separate operation that may incur charges.
-
-## Read-only example
-
-Create a project service-account credential with `compute.read` in an enabled
-dashboard, load it from a secret manager (do not commit it or use shell tracing),
-then select the same project's canonical name and API origin:
+## Keys with few permissions
 
 ```sh
-export METALHOST_ENDPOINT="https://API_HOST"
-export METALHOST_PROJECT="projects/PROJECT_ID"
-# METALHOST_API_KEY is supplied securely by your secret manager.
-metalhost vm list --format json
+metalhost automation capabilities
+metalhost automation keys create --display-name metrics --permission monitoring.read --secret-file ./metrics.key
+metalhost automation keys list
 ```
 
-Replace the placeholders with the real enabled environment. This lists VMs;
-it does not create them or establish guest SSH access. Follow pagination for a
-complete inventory, and check the installed version's `--help` before assuming
-additional flags exist.
+`capabilities` lists the permissions, such as `compute.read`, `compute.write` or `monitoring.read`. Give a key only what it needs: with `compute.write` it can create VMs, which costs money. The VM console and the management of people and keys are not open to these keys, whatever they are allowed.
 
-## GitHub workflows and monitoring
+The secret goes into the new file named by `--secret-file`, which only you can read. It is not printed, and it is not shown again. A file that exists is never overwritten. Keep it out of source control, caches and build artifacts.
 
-The coordinated website docs provide:
+A key is valid for 90 days unless you say otherwise with `--expires-at 2027-06-30`, for up to a year.
 
-- [GitHub pairing and complete HTTP exchange workflow](https://metalhost.net/docs/developers/guides/github-actions).
-- [Typed monitoring, PromQL, Grafana and Prometheus examples](https://metalhost.net/docs/developers/observability).
-- [Scoped keys, service accounts and rotation](https://metalhost.net/docs/dashboard/guides/automation).
+Use it through the environment. A script has no profile, so name the organization and the project as well:
 
-These links require the corresponding documentation release. Workflow setup
-verifies the exact signed repository/workflow identity before human approval.
-Exchange produces a 15-minute token. Keep it in a single job step, mask it, and
-never persist it in a CLI profile, GitHub artifact or `GITHUB_ENV`. The workflow
-continues to run on GitHub-hosted or customer-operated runners.
+```sh
+export METALHOST_API_KEY="$(cat ./metrics.key)"
+export METALHOST_ORGANIZATION=acme
+export METALHOST_PROJECT=demo
+metalhost monitoring vms -o json
+```
 
-API clients must retain the exact request body and request UUID after an
-ambiguous create/rotate response. A successful retry can return metadata with
-`secretUnavailable`; it cannot recover the one-time secret. Revoke the unusable
-credential before issuing a replacement. Overlap rotation is a scoped-credential
-feature, not an automatic change to legacy `iam keys rotate` semantics.
+Replace a key without a gap, or stop one for good:
+
+```sh
+metalhost automation keys rotate metrics --overlap-seconds 3600 --secret-file ./metrics-new.key
+metalhost automation keys revoke metrics
+```
+
+With `--overlap-seconds` the old key goes on working for that long. Without it, the old key stops at once.
+
+`metalhost iam keys` manages personal API keys. Unless they are made for one project, these can do everything that you can.
+
+## Service accounts
+
+A key belongs to a person unless it is made for a service account. Use one for a key that has to outlive the person who made it:
+
+```sh
+metalhost automation accounts create --display-name ci --permission compute.read --permission compute.write
+metalhost automation keys create --service-account ci --display-name deploy --permission compute.read --secret-file ./deploy.key
+metalhost automation accounts state ci --state DISABLED
+metalhost automation accounts delete ci
+```
+
+`keys list` shows your own keys. A project administrator sees everybody's with `--all-project-credentials`.
+
+## When the answer is lost
+
+`keys create`, `keys rotate` and `accounts create` print a request ID before they send anything. If you do not know whether the command worked, run it again with the `--request-id` it printed: nothing is made twice.
+
+The secret is shown only once, though. If the first run made the key and its answer was lost, the second run says so and writes no secret. Revoke that key and create a new one.
+
+## GitHub Actions without a stored key
+
+A workflow can sign in with the identity that GitHub gives it, so no key is stored in GitHub.
+
+First connect the workflow in the web app: Developers > GitHub Actions. You approve one repository and workflow there, and get the name of the connection and its audience. `metalhost automation github list` shows the connections of a project.
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+steps:
+  - name: Install the Metalhost CLI
+    run: curl -fsSL https://metalhost.com/install-cli.sh | INSTALL_DIR="$HOME/bin" bash
+  - name: List the VMs
+    run: >-
+      "$HOME/bin/metalhost" auth github
+      --trust github-trusts/APPROVED_ID
+      --audience YOUR_APPROVED_AUDIENCE
+      -- "$HOME/bin/metalhost" vm list --format json
+```
+
+`auth github` exchanges the workflow's identity for a credential that is valid for 15 minutes, and runs the command after `--` with it. That command gets the project and the credential through its environment, and its exit status becomes the exit status of the step. Nothing is saved, and a stored key is never used instead. For a later step, run `auth github` again.
+
+Both secrets are hidden in the log. This works through standard error, so do not send the standard error of the step to a file. Do not print the environment inside the command either, or upload it.
+
+It works with GitHub.com, not with GitHub Enterprise Server.
+
+`metalhost auth login` is for people, not for GitHub Actions.
+
+## More
+
+- [GitHub Actions guide](https://metalhost.com/docs/developers/guides/github-actions)
+- [Keys and service accounts in the web app](https://metalhost.com/docs/dashboard/guides/automation)
+- [Scripting with the CLI](SCRIPTING.md)

@@ -3,6 +3,9 @@ package command
 import (
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
 	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
 	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
 )
@@ -70,5 +73,19 @@ func TestOperationNameNoneForPlainList(t *testing.T) {
 	resp := &computev1.ListVirtualMachinesResponse{NextPageToken: "x"}
 	if got := operationName(resp); got != "" {
 		t.Fatalf("operationName(list) = %q, want empty", got)
+	}
+}
+
+// A server and an order have a name and a state like an operation. Asking for one of them as an
+// operation would fail a command whose request already went through.
+func TestOperationNameNoneForOtherResources(t *testing.T) {
+	for _, m := range []proto.Message{
+		&baremetalv1.BareMetalInstance{Name: "bare-metal-instances/web-1"},
+		&baremetalv1.BareMetalOrder{Name: "bare-metal-orders/o-1", State: baremetalv1.OrderState_ORDER_STATE_CONFIRMED},
+		&baremetalv1.BareMetalCommitment{Name: "bare-metal-commitments/c-1", State: baremetalv1.CommitmentState_COMMITMENT_STATE_ACTIVE},
+	} {
+		if got := operationName(m); got != "" {
+			t.Fatalf("operationName(%T) = %q, want empty", m, got)
+		}
 	}
 }

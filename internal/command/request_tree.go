@@ -6,11 +6,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The October networking surface (aes.network.v1.NetworkService): VPCs and
-// subnets, reserved public IPs, load balancers, security groups and per-VM
-// network controls. Mutations take a reviewed protobuf JSON request (--file)
-// because they carry a request_id and expected generations: retry the exact
-// same request rather than building a new one.
+// The commands that are one API request each: VPCs and subnets, reserved public IPs, load balancers,
+// security groups, the network of a VM, and some of other services. request_command.go makes them.
 
 const networkService = "aes.network.v1.NetworkService"
 
@@ -18,8 +15,8 @@ type rpcSpec struct {
 	use, method string
 }
 
-// addRPCs adds one command per spec. Methods named List*/Get* are reads; every
-// other method is a mutation and requires --file.
+// addRPCs adds one command per spec. Methods named List*, Get*, Quote* and Check* are reads; every
+// other method is a change.
 func addRPCs(parent *cobra.Command, opts *rootOptions, service string, specs ...rpcSpec) {
 	for _, s := range specs {
 		write := !strings.HasPrefix(s.method, "List") && !strings.HasPrefix(s.method, "Get") &&
@@ -136,9 +133,9 @@ func findCommand(root *cobra.Command, path ...string) *cobra.Command {
 	return cur
 }
 
-// addOctoberSubcommands adds the public RPCs that belong inside existing
+// addRequestCommands adds the public RPCs that belong inside existing
 // command groups. A missing group is a programming error caught by tests.
-func addOctoberSubcommands(root *cobra.Command, opts *rootOptions) {
+func addRequestCommands(root *cobra.Command, opts *rootOptions) {
 	attach := func(path []string, service string, specs ...rpcSpec) {
 		parent := findCommand(root, path...)
 		if parent == nil {
@@ -173,6 +170,7 @@ func addOctoberSubcommands(root *cobra.Command, opts *rootOptions) {
 		rpcSpec{"promotion", "GetActivePromotion"},
 	)
 	attach([]string{"webhook"}, "aes.webhooks.v1.WebhooksService", rpcSpec{"rotate-secret", "RotateSubscriptionSecret"})
+	findCommand(root, "webhook", "rotate-secret").Deprecated = "it prints the secret. Use `metalhost webhook rotate NAME --secret-file FILE`."
 	attach([]string{"iam", "mfa"}, "aes.iam.v1.IamService", rpcSpec{"regenerate-recovery-codes", "RegenerateRecoveryCodes"})
 	attach([]string{"automation", "github"}, "aes.iam.v1.AutomationService",
 		rpcSpec{"setup-begin", "BeginGitHubSetup"},

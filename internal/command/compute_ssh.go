@@ -1,7 +1,7 @@
 package command
 
 import (
-	"errors"
+	"fmt"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -51,7 +51,7 @@ func newSSHKeyCommands(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(keyID) == "" || strings.TrimSpace(publicKey) == "" {
-				return errors.New("--id and --public-key are required")
+				return refuse("--id and --public-key are required")
 			}
 			client, err := ctx.sshKeyClient()
 			if err != nil {
@@ -80,11 +80,18 @@ func newSSHKeyCommands(opts *rootOptions) *cobra.Command {
 	create.Flags().StringSliceVar(&annotationPairs, "annotation", nil, "annotations as key=value (repeatable)")
 	create.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "client-stamped idempotency key (optional)")
 
+	var yes bool
 	del := &cobra.Command{
 		Use: "delete NAME", Short: "Delete SSH key", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
+				return err
+			}
+			if err := mustExist(cmd, ctx, "ssh-key", args[0]); err != nil {
+				return err
+			}
+			if err := askAtTerminal(cmd, yes, "", fmt.Sprintf("Delete SSH key %s? VMs that already have it keep it.", args[0])); err != nil {
 				return err
 			}
 			client, err := ctx.sshKeyClient()
@@ -95,11 +102,12 @@ func newSSHKeyCommands(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeDeleted(cmd, ctx, "ssh-key", args[0], resp.Msg)
+			return writeDeleted(cmd, ctx, "SSH key", args[0], resp.Msg)
 		},
 	}
 
+	del.Flags().BoolVar(&yes, "yes", false, "delete without asking")
+
 	cmd.AddCommand(list, create, del)
-	attachNameCompleter(cmd, sshKeyNameCompleter(opts))
 	return cmd
 }

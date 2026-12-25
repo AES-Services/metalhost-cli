@@ -8,6 +8,8 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/AES-Services/metalhost-cli/internal/output"
 )
 
 // resolveOne fetches a single resource by name. It prefers a dedicated Get RPC;
@@ -31,14 +33,14 @@ func resolveOne(cmd *cobra.Command, cc *commandContext, h *resourceHandler, name
 // getViaList implements get-by-name for list-only kinds: page through the
 // collection and return the element whose `name` matches.
 func getViaList(cmd *cobra.Command, cc *commandContext, h *resourceHandler, name string) (proto.Message, error) {
-	parent := ""
-	if h.parent != nil {
+	parent := projectOf(name)
+	if parent == "" && h.parent != nil {
 		var err error
 		if parent, err = h.parent(cc); err != nil {
 			return nil, err
 		}
 	}
-	msg, err := h.list(cmd, cc, parent, pageFlags{all: true})
+	msg, err := h.list(cmd, cc, parent, pageFlags{all: true, pageSize: 200})
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +57,28 @@ func getViaList(cmd *cobra.Command, cc *commandContext, h *resourceHandler, name
 		}
 	}
 	return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("%s %q not found", h.kind, name))
+}
+
+// projectOf is the project in the full name of a resource, or "".
+func projectOf(name string) string {
+	parts := strings.Split(name, "/")
+	for i := 0; i+2 < len(parts); i++ {
+		if parts[i] == "projects" {
+			return strings.Join(parts[:i+2], "/")
+		}
+	}
+	return ""
+}
+
+// mustExist fails for a resource that is not there. The API answers the delete of an SSH key or a
+// file share that does not exist like one that was deleted.
+func mustExist(cmd *cobra.Command, cc *commandContext, kind, name string) error {
+	h, ok := lookupResource(kind)
+	if !ok {
+		return unknownKindErr(kind)
+	}
+	_, err := resolveOne(cmd, cc, h, name)
+	return err
 }
 
 // unwrapSingleResource turns a single-resource response envelope (e.g.
@@ -78,16 +102,16 @@ func unwrapSingleResource(msg proto.Message) proto.Message {
 // The unified, kubectl-style verbs (get/describe/delete) operate over the
 // resource registry so the same grammar works for every kind:
 //
-//	metalhost get vm                      # list
-//	metalhost get vm projects/p/.../web   # get one
-//	metalhost describe disk projects/p/...# full detail
-//	metalhost delete disk projects/p/...  # delete with confirm
+//	metalhost get vm           # list
+//	metalhost get vm web-1     # get one
+//	metalhost describe disk d  # full detail
+//	metalhost delete disk d    # delete, after a question
 //
 // They sit alongside the per-service subtrees (`metalhost vm list`, …), which
 // remain for command-specific flags and actions.
 
 func unknownKindErr(kind string) error {
-	return fmt.Errorf("unknown kind %q; known kinds: %s", kind, strings.Join(resourceKinds(), ", "))
+	return refuse("unknown kind %q; known kinds: %s", kind, strings.Join(resourceKinds(), ", "))
 }
 
 func newGetCommand(opts *rootOptions) *cobra.Command {
@@ -100,7 +124,7 @@ func newGetCommand(opts *rootOptions) *cobra.Command {
 		ValidArgsFunction: verbCompletion(opts),
 		Example: examples(`
   metalhost get vm
-  metalhost get vm projects/p/virtual-machines/web-1
+  metalhost get vm web-1
   metalhost get disk --all -o json
   metalhost get project --org organizations/acme`),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -125,10 +149,12 @@ func newGetCommand(opts *rootOptions) *cobra.Command {
 					return err
 				}
 			}
+			pages.all = pages.all || filtersRegion(cmd)
 			msg, err := h.list(cmd, cc, parent, pages)
 			if err != nil {
 				return err
 			}
+			narrowToRegion(cmd, cc, msg)
 			return cc.write(msg)
 		},
 	}
@@ -143,8 +169,8 @@ func newDescribeCommand(opts *rootOptions) *cobra.Command {
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: verbCompletion(opts),
 		Example: examples(`
-  metalhost describe vm projects/p/virtual-machines/web-1
-  metalhost describe disk projects/p/disks/data -o yaml`),
+  metalhost describe vm web-1
+  metalhost describe disk data -o yaml`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			h, ok := lookupResource(args[0])
 			if !ok {
@@ -163,39 +189,64 @@ func newDescribeCommand(opts *rootOptions) *cobra.Command {
 	}
 }
 
+// deleteCommands are the commands that delete a kind of resource. "delete KIND" runs them, so that it
+// asks the same questions and says the same as they do.
+var deleteCommands = map[string]string{
+	"vm": "vm delete", "ssh-key": "vm ssh-key delete", "disk": "disk delete", "file-share": "file-share delete",
+	"network": "network delete", "vpc": "vpc delete", "public-ip": "public-ip release",
+	"load-balancer": "load-balancer delete", "security-group": "security-group delete",
+	"webhook": "webhook delete", "project": "project delete",
+}
+
 func newDeleteCommand(opts *rootOptions) *cobra.Command {
-	var yes bool
+	var yes, deleteDisks bool
 	cmd := &cobra.Command{
-		Use:               "delete KIND NAME",
-		Short:             "Delete a resource by name",
+		Use:   "delete KIND NAME",
+		Short: "Delete a resource by name",
+		Long: `Delete a resource by name. It does what the delete command of that kind does, for example
+"metalhost vm delete NAME". A deleted VM leaves its disks, and they are still billed; to delete them
+too, add --delete-disks.`,
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: verbCompletion(opts),
 		Example: examples(`
-  metalhost delete vm projects/p/virtual-machines/web-1 --yes
-  metalhost delete disk projects/p/disks/data-1`),
+  metalhost delete vm web-1
+  metalhost delete disk data-1 --yes --wait`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			h, ok := lookupResource(args[0])
 			if !ok {
 				return unknownKindErr(args[0])
 			}
-			if h.remove == nil {
-				return fmt.Errorf("`delete %s` is not supported (no Delete RPC)", h.kind)
+			if h.kind == "baremetal" {
+				return refuse("a server is not deleted by name here: end its contract with `metalhost baremetal contract end NAME`, or give back a server without a contract with `metalhost baremetal release NAME`")
 			}
-			cc, err := loadCommandContext(opts)
-			if err != nil {
-				return err
+			words := strings.Fields(deleteCommands[h.kind])
+			own, _, err := cmd.Root().Find(words)
+			if err != nil || len(words) == 0 || own.Name() != words[len(words)-1] {
+				return refuse("`metalhost delete %s` is not supported", h.kind)
 			}
-			if err := confirmDestructive(cmd, yes, "delete "+h.title, args[1]); err != nil {
-				return err
+			if yes {
+				if err := own.Flags().Set("yes", "true"); err != nil {
+					return err
+				}
 			}
-			msg, err := h.remove(cmd, cc, args[1])
-			if err != nil {
-				return err
+			if deleteDisks {
+				if own.Flags().Lookup("delete-disks") == nil {
+					return refuse("--delete-disks is only for `metalhost delete vm`")
+				}
+				if err := own.Flags().Set("delete-disks", "true"); err != nil {
+					return err
+				}
 			}
-			return writeDeleted(cmd, cc, h.kind, args[1], msg)
+			if own.Annotations == nil {
+				own.Annotations = map[string]string{}
+			}
+			own.Annotations[alwaysAsks] = "yes"
+			own.SetContext(cmd.Context())
+			return own.RunE(own, args[1:])
 		},
 	}
-	cmd.Flags().BoolVar(&yes, "yes", false, "skip the confirmation prompt")
+	cmd.Flags().BoolVar(&yes, "yes", false, "skip the question")
+	cmd.Flags().BoolVar(&deleteDisks, "delete-disks", false, "with a VM, also delete its disks and everything on them")
 	return cmd
 }
 
@@ -204,6 +255,13 @@ func newDeleteCommand(opts *rootOptions) *cobra.Command {
 // Operation. Used by both the unified `delete` verb and the per-service `X delete` commands.
 func writeDeleted(cmd *cobra.Command, cc *commandContext, what, name string, msg proto.Message) error {
 	if isEmptyResponse(msg) {
+		switch strings.ToLower(cc.profile.Format) {
+		case "json", "yaml":
+			return output.Write(cmd.OutOrStdout(), cc.profile.Format, msg)
+		case "name", "quiet":
+			fmt.Fprintln(cmd.OutOrStdout(), name)
+			return nil
+		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Deleted %s %s\n", what, name)
 		return nil
 	}
@@ -223,8 +281,7 @@ func isEmptyResponse(msg proto.Message) bool {
 	return empty
 }
 
-// verbCompletion completes the KIND for arg 0 and, where a name completer is
-// registered, resource NAMEs for arg 1.
+// verbCompletion completes the KIND for arg 0 and the NAME for arg 1.
 func verbCompletion(opts *rootOptions) completionFunc {
 	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		switch len(args) {
@@ -237,8 +294,8 @@ func verbCompletion(opts *rootOptions) completionFunc {
 			}
 			return out, cobra.ShellCompDirectiveNoFileComp
 		case 1:
-			if h, ok := lookupResource(args[0]); ok && h.names != nil {
-				return h.names(opts)(cmd, nil, toComplete)
+			if h, ok := lookupResource(args[0]); ok {
+				return completeNames(opts, kindOfVerb(h.kind))(cmd, nil, toComplete)
 			}
 		}
 		return nil, cobra.ShellCompDirectiveNoFileComp

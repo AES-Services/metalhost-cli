@@ -4,57 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"connectrpc.com/connect"
-	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/dynamicpb"
 )
-
-// newDynamicDebugCommand is a hidden command used to validate the dynamic
-// Connect wire path against a live API:
-//
-//	metalhost x-dyn ComputeService ListVirtualMachines project_name=projects/p
-//
-// It builds the request from key=value string fields, calls the method purely
-// from its descriptor, and renders the response with the normal output path.
-func newDynamicDebugCommand(opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:    "x-dyn SERVICE METHOD [field=value ...]",
-		Short:  "(debug) call any RPC dynamically from its descriptor",
-		Hidden: true,
-		Args:   cobra.MinimumNArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cc, err := loadCommandContext(opts)
-			if err != nil {
-				return err
-			}
-			md, err := findMethod(args[0], args[1])
-			if err != nil {
-				return err
-			}
-			fields := map[string]string{}
-			for _, kv := range args[2:] {
-				if k, v, ok := strings.Cut(kv, "="); ok {
-					fields[strings.TrimSpace(k)] = v
-				}
-			}
-			req := newRequest(md, fields)
-			msg, err := cc.dynamicCall(cmd.Context(), md, req)
-			if err != nil {
-				return err
-			}
-			return cc.write(msg)
-		},
-	}
-}
 
 // The dynamic engine calls any Metalhost RPC purely from its proto descriptor —
 // no per-service Go. It speaks the Connect unary protocol over the SDK's
@@ -79,9 +42,9 @@ func (c *commandContext) dynamicCall(ctx context.Context, md protoreflect.Method
 	if !ok {
 		return nil, fmt.Errorf("method %s has no parent service", md.FullName())
 	}
-	url := cfg.BaseURL() + "/" + string(svc.FullName()) + "/" + string(md.Name())
+	address := cfg.BaseURL() + "/" + string(svc.FullName()) + "/" + string(md.Name())
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -90,12 +53,12 @@ func (c *commandContext) dynamicCall(ctx context.Context, md protoreflect.Method
 
 	httpResp, err := cfg.Client().Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, requestError(err)
 	}
 	defer httpResp.Body.Close()
 	respBody, err := io.ReadAll(httpResp.Body)
 	if err != nil {
-		return nil, err
+		return nil, requestError(err)
 	}
 
 	if httpResp.StatusCode != http.StatusOK {
@@ -109,26 +72,65 @@ func (c *commandContext) dynamicCall(ctx context.Context, md protoreflect.Method
 	return out, nil
 }
 
+// requestError is a request that got no answer, with the code the generated clients give it.
+func requestError(err error) error {
+	var coded *connect.Error
+	if errors.As(err, &coded) {
+		return coded
+	}
+	code := connect.CodeUnavailable
+	switch {
+	case errors.Is(err, context.Canceled):
+		code = connect.CodeCanceled
+	case errors.Is(err, context.DeadlineExceeded):
+		code = connect.CodeDeadlineExceeded
+	}
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		err = failed.Err // without the method and the address of the call
+	}
+	return connect.NewError(code, err)
+}
+
 // connectErrorFromJSON turns a Connect error body ({"code","message"}) into a
 // *connect.Error so the central HandleError mapping (exit codes + hints) works.
+// An answer without such a body does not come from the API but from something in
+// front of it: then the HTTP status says what happened, as in the generated clients.
 func connectErrorFromJSON(status int, body []byte) error {
 	var payload struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(body, &payload)
-	msg := payload.Message
-	if msg == "" {
-		msg = strings.TrimSpace(string(body))
+	code, msg := connectCodeFromString(payload.Code), payload.Message
+	if payload.Code == "" {
+		code = connectCodeFromStatus(status)
 	}
 	if msg == "" {
-		msg = http.StatusText(status)
+		msg = strings.TrimSpace(fmt.Sprintf("%d %s", status, http.StatusText(status)))
 	}
-	ce := connect.NewError(connectCodeFromString(payload.Code), fmt.Errorf("%s", msg))
+	ce := connect.NewError(code, errors.New(msg))
 	if info := errorInfoFromJSON(body); info.Reason != "" || info.RequestID != "" {
 		return &reasonedError{err: ce, info: info}
 	}
 	return ce
+}
+
+func connectCodeFromStatus(status int) connect.Code {
+	switch status {
+	case http.StatusBadRequest:
+		return connect.CodeInternal
+	case http.StatusUnauthorized:
+		return connect.CodeUnauthenticated
+	case http.StatusForbidden:
+		return connect.CodePermissionDenied
+	case http.StatusNotFound:
+		return connect.CodeUnimplemented
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return connect.CodeUnavailable
+	default:
+		return connect.CodeUnknown
+	}
 }
 
 func connectCodeFromString(s string) connect.Code {

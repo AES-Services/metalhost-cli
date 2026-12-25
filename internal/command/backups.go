@@ -1,11 +1,12 @@
 package command
 
 import (
-	"fmt"
+	"context"
 	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
@@ -17,6 +18,10 @@ func backupRequest[T any](msg *T, key string) *connect.Request[T] {
 		req.Header().Set("Idempotency-Key", key)
 	}
 	return req
+}
+
+func diskBackupReadiness(s *storagev1.DiskSnapshot) readiness {
+	return readiness{name: s.GetName(), state: s.GetState()}
 }
 
 func newDiskBackupCommand(opts *rootOptions) *cobra.Command {
@@ -31,11 +36,19 @@ func newDiskBackupCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		key := retryKey(cmd, key, "backup")
 		resp, err := cl.CreateSnapshot(cmd.Context(), backupRequest(&storagev1.CreateSnapshotRequest{SourceDisk: args[0], DisplayName: display}, key))
 		if err != nil {
-			return err
+			return unknownWithKey(err, "the backup was started", key)
 		}
-		return cc.write(resp.Msg)
+		return cc.writeWhenReady(cmd, resp.Msg, diskBackupReadiness(resp.Msg.GetSnapshot()), "the backup", "disk backup get",
+			func(c context.Context, name string) (proto.Message, readiness, error) {
+				resp, err := cl.GetSnapshot(c, connect.NewRequest(&storagev1.GetSnapshotRequest{Name: name}))
+				if err != nil {
+					return nil, readiness{}, err
+				}
+				return resp.Msg, diskBackupReadiness(resp.Msg.GetSnapshot()), nil
+			})
 	}}
 	create.Flags().StringVar(&display, "display-name", "", "backup display name")
 	create.Flags().StringVar(&key, "idempotency-key", "", "reuse this key for retries of the same capture")
@@ -89,7 +102,7 @@ func newDiskBackupCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return writeDeleted(cmd, cc, "disk-backup", args[0], resp.Msg)
+		return writeDeleted(cmd, cc, "disk backup", args[0], resp.Msg)
 	}}
 	del.Flags().BoolVar(&yes, "yes", false, "skip confirmation")
 	cmd.AddCommand(del)
@@ -116,7 +129,7 @@ func newBackupScheduleCommand(opts *rootOptions) *cobra.Command {
 		}
 		return doList(cmd, cc, cl.ListSnapshotSchedules, &storagev1.ListSnapshotSchedulesRequest{ProjectName: parent, Target: target, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}, pages.all)
 	}}
-	list.Flags().StringVar(&target, "target", "", "filter by project, VM, or disk resource name")
+	list.Flags().StringVar(&target, "target", "", "only the schedules of this VM or disk")
 	addPageFlags(list, &pages)
 	cmd.AddCommand(list)
 	var yes bool
@@ -136,7 +149,7 @@ func newBackupScheduleCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return writeDeleted(cmd, cc, "backup-schedule", args[0], resp.Msg)
+		return writeDeleted(cmd, cc, "backup schedule", args[0], resp.Msg)
 	}}
 	del.Flags().BoolVar(&yes, "yes", false, "skip confirmation")
 	cmd.AddCommand(del)
@@ -175,14 +188,14 @@ func backupScheduleWriteCommand(opts *rootOptions, update bool) *cobra.Command {
 			switch schedule.Cadence {
 			case "HOURLY", "DAILY", "WEEKLY":
 			default:
-				return fmt.Errorf("cadence must be hourly, daily, or weekly")
+				return refuse("cadence must be hourly, daily, or weekly")
 			}
 		}
 		if schedule.HourUtc < 0 || schedule.HourUtc > 23 || schedule.MinuteUtc < 0 || schedule.MinuteUtc > 59 || schedule.WeekdayUtc < 0 || schedule.WeekdayUtc > 6 {
-			return fmt.Errorf("UTC time must use hour 0–23, minute 0–59, and weekday 0–6")
+			return refuse("UTC time must use hour 0–23, minute 0–59, and weekday 0–6")
 		}
 		if schedule.RetentionCount < 1 || schedule.RetentionCount > 100 {
-			return fmt.Errorf("keep must be between 1 and 100")
+			return refuse("keep must be between 1 and 100")
 		}
 		if update {
 			schedule.Name = args[0]
@@ -197,18 +210,19 @@ func backupScheduleWriteCommand(opts *rootOptions, update bool) *cobra.Command {
 				}
 			}
 			if len(paths) == 0 {
-				return fmt.Errorf("specify at least one field to update")
+				return refuse("specify at least one field to update")
 			}
 			return do(cmd, cc, cl.UpdateSnapshotSchedule, &storagev1.UpdateSnapshotScheduleRequest{Schedule: schedule, UpdateMask: &fieldmaskpb.FieldMask{Paths: paths}})
 		}
+		key := retryKey(cmd, key, "create")
 		resp, err := cl.CreateSnapshotSchedule(cmd.Context(), backupRequest(&storagev1.CreateSnapshotScheduleRequest{Schedule: schedule}, key))
 		if err != nil {
-			return err
+			return unknownWithKey(err, "the schedule was created", key)
 		}
 		return cc.write(resp.Msg)
 	}}
 	if !update {
-		cmd.Flags().StringVar(&schedule.Target, "target", "", "project, VM, or disk resource name (defaults to the selected project)")
+		cmd.Flags().StringVar(&schedule.Target, "target", "", "VM or disk to back up (defaults to the whole project)")
 		cmd.Flags().StringVar(&key, "idempotency-key", "", "reuse this key for retries of the same schedule creation")
 	}
 	cmd.Flags().StringVar(&schedule.Cadence, "cadence", "daily", "hourly, daily, or weekly")

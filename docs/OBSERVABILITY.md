@@ -1,163 +1,128 @@
-# September observability (unreleased)
+# Metrics, alerts and webhooks
 
-These commands require the coordinated September backend and SDK release.
-They do not enable monitoring or modify running VMs by themselves. Existing
-`iam keys` commands retain their legacy behavior; use `automation keys` for
-new project-scoped capability-limited credentials.
+The commands below use the project in use. Choose another with `--project`.
 
-## Explore and configure
+## Look at metrics
 
 ```sh
-metalhost automation capabilities
-metalhost automation accounts list --project projects/example
-metalhost automation keys list --project projects/example
-metalhost automation github list --project projects/example
-metalhost monitoring catalog --project projects/example
-metalhost monitoring vms --project projects/example
-metalhost monitoring rules list --project projects/example
-metalhost monitoring incidents list --project projects/example
-metalhost monitoring incidents summary --project projects/example
-metalhost monitoring destinations list --project projects/example
-metalhost monitoring config --target grafana --project projects/example
-metalhost monitoring config --target prometheus --project projects/example
-metalhost monitoring promql 'sum(metalhost_vm_observed_running)' --project projects/example --format json
+metalhost vm metrics web-1
+metalhost monitoring vms
+metalhost monitoring catalog
+metalhost monitoring query web-1 --metric cpu_utilization_pct --metric memory_used_bytes
+metalhost monitoring promql 'sum(metalhost_vm_observed_running)'
 ```
 
-Each leaf command accepts its public SDK protobuf JSON request using `--file
-request.json` or `--file -` for stdin. Use `--format json` for structured output.
-Unknown fields are rejected; input is capped at 1 MiB and output at 4 MiB.
-List requests return the server cursor; pass `page_token` in the next request.
-`--project` fills only an omitted top-level `project_name`, never a nested scope.
+`monitoring vms` shows for which VMs metrics arrive, and `monitoring catalog` lists the metrics with their IDs. `vm metrics` and `monitoring query` cover the last hour unless you ask for more (`--since`, or `--from` and `--to`).
 
-Project administrators can inspect all project credentials by passing a request
-file containing `{"all_project_credentials":true}` to `automation keys list`.
-Keep `--project projects/example`; do not combine this option with a
-`service_account` filter. This does not grant permission to rotate other members'
-keys. The default list remains the caller's credentials.
-
-Mutations require an explicit file. Preserve the exact `request_id`, resource ID,
-and `expected_version` after an ambiguous failure. Do not issue a new creation
-because its response was lost. Requests are not automatically retried.
-
-Example scoped key request:
-
-```json
-{
-  "project_name": "projects/example",
-  "display_name": "Metrics scraper",
-  "permissions": ["monitoring.read"],
-  "request_id": "11111111-1111-4111-8111-111111111111"
-}
-```
-
-Generate a fresh UUID for a new creation (the example is illustrative), then:
+`monitoring promql` answers a PromQL query with the value now. For a range, give a start, an end and a step of 30 seconds or more, over at most seven days:
 
 ```sh
-metalhost automation keys create --file key-request.json --secret-file ./metrics-key
+metalhost monitoring promql metalhost_vm_observed_running \
+  --start 2026-12-01T00:00:00Z --end 2026-12-01T06:00:00Z --step 5m -o json
 ```
 
-The secret is written only to the explicitly requested new `0600` file, never
-printed. An existing file is rejected before the RPC. Keep the file out of source
-control, caches, and artifacts. Rotation uses the same secret-file requirement.
-If the original one-time response was lost, retry returns metadata only: revoke
-that recovered credential before creating another.
+Tables show one line for each series. Use `-o json` for every value.
 
-Rules expose `save`, `preview`, `delete`, and `instances`; incidents expose `get`
-and `update` (acknowledge/snooze); destinations expose `save`, `delete`, `verify`,
-`request-verification`, `test`, and `test-status`. Creation is not native evaluator
-acceptance. Inspect applied version and evaluation health. SENT means provider
-acceptance, not an inbox/read receipt. Missing telemetry does not imply recovery.
-
-For a new Slack, Discord or Teams destination, `destinations save` accepts the
-write-only `webhook_url` alongside `destination` and `request_id` in its JSON
-request file. Keep provider webhook URLs in private files (mode `0600`) or pass
-them through stdin from a secret manager; never use command-line arguments,
-source control, or CI artifacts. The CLI does not echo request bodies. Omit the
-URL on edits; changing the endpoint requires a new destination. Channel
-availability and human-only verification/test authorization are enforced by the
-backend, not bypassed by these commands.
-
-## Pause and resume guest monitoring
-
-First run `metalhost monitoring guest status --file vm.json`, where `vm.json`
-contains `{"name":"virtual-machines/VM_ID"}`. Copy the returned installation ID
-into a reviewed request file:
-
-```json
-{
-  "name": "virtual-machines/VM_ID",
-  "installation_id": "INSTALLATION_ID",
-  "paused": true,
-  "request_id": "11111111-1111-4111-8111-111111111111"
-}
-```
-
-Use your actual resource IDs and a fresh UUID for the new operation, then run:
+### Grafana and Prometheus
 
 ```sh
-metalhost monitoring guest set-paused --file pause.json
+metalhost monitoring config --target grafana
+metalhost monitoring config --target prometheus
 ```
 
-To resume, set `paused` to `false` and use a new request UUID. For an uncertain
-result, retry the original file unchanged instead. Both operations require
-`monitoring.write`. They preserve the installation/history and do not power-cycle
-the VM. `guest revoke` is permanent and does not uninstall software; it is not a
-substitute for pause. Enrollment remains `guest enable` and requires explicit
-approval of any necessary VM stop/start, never automatic power operations.
+These print a configuration to start from. It never holds a key. Make one with only `monitoring.read` for it; see [Automation](AUTOMATION.md#keys-with-few-permissions).
 
-`monitoring config` outputs configuration with placeholders/file paths, never
-your actual API key. Protect the referenced Prometheus credential file. Hosted
-PromQL uses the current project's immutable tenant boundary; no custom tenant
-header or storage URL is accepted. For a range query, provide both `--start` and
-`--end` in RFC3339 format plus `--step 30s` (or longer). The server enforces its
-own query and response budgets. Redirects are never followed with credentials.
+## Alerts
 
-For webhook secrets, use the private-file commands:
+A rule watches a metric. A destination is where its alerts go: a person's email address, a webhook of the project, or a Slack, Discord or Teams channel.
 
 ```sh
-metalhost webhook create-from-file --file endpoint.json --secret-file ./webhook-secret
-metalhost webhook rotate --file rotation.json --secret-file ./replacement-secret
+metalhost monitoring destinations candidates --kind EMAIL
+metalhost monitoring destinations list
+metalhost monitoring destinations test team
 ```
 
-Creation should include a stable `webhook-subscriptions/<UUID>` name. After a
-lost creation response, inspect that exact name instead of issuing a new name.
-Rotation requires `name`, `expected_secret_version`, `request_id` and
-`overlap_seconds` (0–86400). A lost rotation response is recoverable with the
-same request; its secret is not retrievable. To invalidate a lost secret, rotate
-the current version again with zero overlap. Upgrade receivers to timestamped
-V2 signatures before enabling overlap. The older flag-based `webhook create`
-command retains its existing output behavior for compatibility; do not use it
-in logged CI jobs.
+New destinations and rules are described in JSON, here for a Slack channel. Its webhook address is a secret, so read it from the environment and do not write it on the command line:
 
-## GitHub Actions without a saved key
-
-Approve the actual workflow through Developers → GitHub Actions first. Use its
-exact policy name and environment-specific audience, not an example subject.
-
-```yaml
-permissions:
-  contents: read
-  id-token: write
-steps:
-  # Install a pinned, checksum-verified Metalhost CLI release first.
-  - name: Read monitoring inventory
-    env:
-      METALHOST_ENDPOINT: https://api.metalhost.net
-    run: >-
-      metalhost auth github
-      --trust github-trusts/APPROVED_ID
-      --audience YOUR_APPROVED_AUDIENCE
-      -- metalhost monitoring vms --format json
+```sh
+metalhost monitoring destinations save --file - <<JSON
+{"destination": {"displayName": "team", "kind": "SLACK", "enabled": true},
+ "webhookUrl": "$SLACK_WEBHOOK_URL"}
+JSON
 ```
 
-The command obtains a fresh GitHub assertion, exchanges it for a 15-minute
-credential, masks both in GitHub logs, and supplies the credential only to the
-child process environment. It neither reads nor writes a CLI profile and never
-falls back to a saved key. The child receives the approved project and endpoint;
-inherited key/project/profile values and GitHub token-request credentials are
-removed. Do not print environment variables in the child or upload them as
-artifacts. No refresh token is issued; run a fresh exchange for a later command.
+An email destination works after you confirm it with the code that was sent: `metalhost monitoring destinations verify NAME --code CODE`.
 
-Only GitHub.com Actions OIDC request URLs are supported, using HTTPS with no
-redirects. Enterprise Server's custom OIDC issuer is not supported by this release.
-See [GitHub's OIDC request documentation](https://docs.github.com/en/actions/reference/security/oidc).
+A rule that warns when the CPU of any VM stays above 90 percent for five minutes:
+
+```sh
+metalhost monitoring rules save --file - <<'JSON'
+{"spec": {"displayName": "CPU high", "metricId": "cpu_utilization_pct", "operator": "GREATER_THAN",
+          "threshold": 90, "sustainedSeconds": 300, "severity": "WARNING", "allVms": true,
+          "enabled": true, "repeatIntervalSeconds": 3600,
+          "destinationNames": ["alert-destinations/DESTINATION_ID"]}}
+JSON
+metalhost monitoring rules list
+metalhost monitoring rules instances "CPU high"
+metalhost monitoring rules delete "CPU high"
+```
+
+`rules instances` shows what the rule sees at the moment. To change a rule, save the whole rule again, with its version from `rules list -o json` as `expectedVersion`.
+
+When an alert is raised it becomes an incident:
+
+```sh
+metalhost monitoring incidents summary
+metalhost monitoring incidents list --state OPEN
+metalhost monitoring incidents get INCIDENT_ID
+metalhost monitoring incidents update INCIDENT_ID --action SNOOZE --duration-seconds 3600
+```
+
+An alert counts as sent when the provider took it. That does not mean that somebody read it.
+
+## Monitoring inside a VM
+
+Metrics from inside a VM, such as full file systems, need a collector in it:
+
+```sh
+metalhost monitoring guest status web-1
+metalhost monitoring guest enable web-1
+metalhost monitoring guest set-paused web-1 --paused
+metalhost monitoring guest set-paused web-1 --paused=false
+```
+
+No command here stops or starts a VM. When the status says that a restart is needed, stop the VM, run `guest enable web-1 --confirm-device-attachment`, and start it again.
+
+`guest install-collector web-1 --confirm-installation` installs the collector with administrator rights. `guest revoke web-1` ends monitoring for good; the collector stays installed, but its data is refused. To stop for a while, pause it.
+
+## Webhooks
+
+A webhook sends the events of a project to an address of yours:
+
+```sh
+metalhost webhook create-from-file --name builds --url https://hooks.example.com/metalhost \
+  --event "compute.vm.*" --secret-file ./webhook.secret
+metalhost webhook list
+metalhost webhook deliveries builds
+metalhost webhook update builds --state PAUSED
+metalhost webhook delete builds
+```
+
+`--event` can be repeated. `"*"` is every event. In `webhook update` it replaces all the current ones.
+
+Your receiver uses the secret to check that an event came from Metalhost. `webhook create` does the same as `create-from-file` but prints the secret, so do not use it in a job that keeps a log.
+
+Give the webhook a new secret:
+
+```sh
+metalhost webhook rotate builds --overlap-seconds 3600 --secret-file ./webhook-new.secret
+```
+
+For the length of the overlap, up to a day, the header `X-Metalhost-Signature-V2` carries a signature for each of the two secrets. `X-Metalhost-Signature` is still made with the old one. Without `--overlap-seconds` the old secret stops at once.
+
+If the answer is lost, run the command again as it says: the secret is not changed twice. It cannot be shown again, though. Rotate once more, without an overlap, to get a new one.
+
+## More
+
+- [Metrics, PromQL, Grafana and Prometheus](https://metalhost.com/docs/developers/observability)
+- [Requests as JSON](SCRIPTING.md#requests-as-json)

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Install the metalhost CLI on macOS or Linux.
 # Usage:
-#   curl -fsSL https://metalhost.net/install-cli.sh | bash
-#   curl -fsSL https://metalhost.net/install-cli.sh | INSTALL_DIR=~/.local/bin bash
-#   VERSION=v1.0.0-rc6 curl -fsSL https://metalhost.net/install-cli.sh | bash
+#   curl -fsSL https://metalhost.com/install-cli.sh | bash
+#   curl -fsSL https://metalhost.com/install-cli.sh | INSTALL_DIR=~/.local/bin bash
+#   curl -fsSL https://metalhost.com/install-cli.sh | VERSION=v1.3.0 bash
 set -euo pipefail
 
 REPO="AES-Services/metalhost-cli"
@@ -40,8 +40,8 @@ if [ -n "${VERSION:-}" ]; then
   tag="${VERSION#v}"
   tag="v${tag}"
 else
-  tag="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=1" \
-    | sed -n 's/.*"tag_name": "\([^"]*\)".*/\1/p' | head -n1)"
+  tag="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)"
   [ -n "$tag" ] || err "could not resolve latest release tag"
 fi
 
@@ -59,15 +59,22 @@ echo "→ Installing metalhost ${tag} (${platform_os}/${platform_arch})"
 curl -fsSL "$archive_url" -o "${tmpdir}/${archive}" \
   || err "download failed: ${archive_url}"
 
-if curl -fsSL "$checksums_url" -o "${tmpdir}/checksums.txt" 2>/dev/null; then
-  need_cmd sha256sum
-  (
-    cd "$tmpdir"
-    grep -F " ${archive}" checksums.txt | sha256sum -c - >/dev/null \
-      || err "checksum verification failed"
-  )
-  echo "→ Checksum verified"
+curl -fsSL "$checksums_url" -o "${tmpdir}/checksums.txt" \
+  || err "download failed: ${checksums_url} (nothing was installed, because the download cannot be checked)"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256_check() { sha256sum -c -; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256_check() { shasum -a 256 -c -; }
+else
+  err "required command not found: sha256sum or shasum"
 fi
+(
+  cd "$tmpdir"
+  grep -F " ${archive}" checksums.txt | sha256_check >/dev/null \
+    || err "checksum verification failed"
+)
+echo "→ Checksum verified"
 
 tar -xzf "${tmpdir}/${archive}" -C "$tmpdir" "$BINARY"
 [ -f "${tmpdir}/${BINARY}" ] || err "archive did not contain ${BINARY} binary"
@@ -90,16 +97,28 @@ fi
 
 install -m 0755 "${tmpdir}/${BINARY}" "$target"
 echo "→ Installed ${target}"
-
-if ! command -v "$BINARY" >/dev/null 2>&1; then
-  case ":${PATH}:" in
-    *":${install_dir}:"*) ;;
-    *)
-      echo ""
-      echo "Add ${install_dir} to your PATH, then run: ${BINARY} version"
-      echo "  export PATH=\"${install_dir}:\$PATH\""
-      ;;
-  esac
-fi
-
+echo -n "→ "
 "${target}" version
+
+on_path=0
+case ":${PATH}:" in
+  *":${install_dir}:"*) on_path=1 ;;
+esac
+
+if [ "$on_path" -eq 0 ] || ! command -v "$BINARY" >/dev/null 2>&1; then
+  rcfile=""
+  case "${SHELL:-}" in
+    */zsh) rcfile="$HOME/.zshrc" ;;
+    */bash) rcfile="$HOME/.bashrc" ;;
+  esac
+  echo ""
+  echo "The binary is installed, but ${install_dir} is not on PATH in this"
+  echo "shell. curl | bash cannot update your current session — run:"
+  echo "  export PATH=\"${install_dir}:\$PATH\""
+  echo "  ${BINARY} version"
+  if [ -n "$rcfile" ]; then
+    echo "To persist it, add that export line to ${rcfile}."
+  else
+    echo "To persist it, add that export line to your shell startup file."
+  fi
+fi

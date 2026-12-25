@@ -10,26 +10,27 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-func errorInfoDetail(t *testing.T, reason, requestID string) []byte {
-	t.Helper()
+func errorInfoDetail(reason string, metadata map[string]string) []byte {
 	var b []byte
 	b = protowire.AppendTag(b, 1, protowire.BytesType)
 	b = protowire.AppendString(b, reason)
 	b = protowire.AppendTag(b, 2, protowire.BytesType)
 	b = protowire.AppendString(b, errorDomain)
-	var entry []byte
-	entry = protowire.AppendTag(entry, 1, protowire.BytesType)
-	entry = protowire.AppendString(entry, "request_id")
-	entry = protowire.AppendTag(entry, 2, protowire.BytesType)
-	entry = protowire.AppendString(entry, requestID)
-	b = protowire.AppendTag(b, 3, protowire.BytesType)
-	b = protowire.AppendBytes(b, entry)
+	for key, value := range metadata {
+		var entry []byte
+		entry = protowire.AppendTag(entry, 1, protowire.BytesType)
+		entry = protowire.AppendString(entry, key)
+		entry = protowire.AppendTag(entry, 2, protowire.BytesType)
+		entry = protowire.AppendString(entry, value)
+		b = protowire.AppendTag(b, 3, protowire.BytesType)
+		b = protowire.AppendBytes(b, entry)
+	}
 	return b
 }
 
 func TestDecodeErrorInfo(t *testing.T) {
-	info, ok := decodeErrorInfo(errorInfoDetail(t, "QUOTA_EXCEEDED", "req-1"))
-	if !ok || info.Reason != "QUOTA_EXCEEDED" || info.RequestID != "req-1" {
+	info, ok := decodeErrorInfo(errorInfoDetail("QUOTA_EXCEEDED", map[string]string{"request_id": "req-1", "limit": "3"}))
+	if !ok || info.Reason != "QUOTA_EXCEEDED" || info.RequestID != "req-1" || info.Metadata["limit"] != "3" {
 		t.Fatalf("info=%+v ok=%v", info, ok)
 	}
 	if _, ok := decodeErrorInfo([]byte{0xff, 0xff}); ok {
@@ -82,8 +83,8 @@ func TestNewRequestIDIsUUIDv4(t *testing.T) {
 	}
 }
 
-// Every October command resolves to a registered RPC descriptor.
-func TestOctoberCommandsResolve(t *testing.T) {
+// Every request command resolves to a registered RPC descriptor.
+func TestRequestCommandsResolve(t *testing.T) {
 	root := NewRootCommand()
 	for _, path := range [][]string{
 		{"vpc", "subnet", "attach"}, {"public-ip", "reserve"}, {"load-balancer", "create"},

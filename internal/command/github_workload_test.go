@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -78,9 +79,9 @@ func TestGitHubWorkloadRunsWithoutReadingOrWritingProfiles(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = old })
 	config := filepath.Join(t.TempDir(), "must-not-exist.yaml")
 	cmd := NewRootCommand()
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetErr(&output)
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
 	cmd.SetArgs([]string{"--config", config, "auth", "github", "--trust", "github-trusts/test", "--audience", "urn:metalhost:staging", "--", os.Args[0], "-test.run=^TestGitHubWorkloadChild$"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
@@ -91,8 +92,20 @@ func TestGitHubWorkloadRunsWithoutReadingOrWritingProfiles(t *testing.T) {
 	if _, err := os.Stat(config); !os.IsNotExist(err) {
 		t.Fatal("workload login wrote a profile")
 	}
-	if !strings.Contains(output.String(), "::add-mask::signed-assertion") || !strings.Contains(output.String(), "::add-mask::"+secret) || strings.Contains(output.String(), "saved-long-lived-secret") {
+	if !strings.Contains(stderr.String(), "::add-mask::signed-assertion") || !strings.Contains(stderr.String(), "::add-mask::"+secret) || strings.Contains(stdout.String()+stderr.String(), "saved-long-lived-secret") {
 		t.Fatal("missing mask or exposed fallback secret")
+	}
+	if strings.Contains(stdout.String(), "::add-mask::") {
+		t.Fatal("the output of the command has a line that it did not write")
+	}
+}
+
+func TestGitHubWorkloadKeepsTheExitStatus(t *testing.T) {
+	for script, want := range map[string]int{"exit 0": 0, "exit 7": 7, "kill -9 $$": exitGeneric} {
+		err := childError("sh", exec.Command("sh", "-c", script).Run())
+		if got := HandleError(io.Discard, err); got != want {
+			t.Errorf("%s: exit status %d, want %d", script, got, want)
+		}
 	}
 }
 

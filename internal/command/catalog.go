@@ -1,6 +1,10 @@
 package command
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
+
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
@@ -9,7 +13,7 @@ import (
 )
 
 func newCatalogCommand(opts *rootOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "catalog", Short: "Browse datacenters and pricing"}
+	cmd := &cobra.Command{Use: "catalog", Short: "Browse datacenters, CPU classes, capacity and pricing"}
 	cmd.AddCommand(newDatacenterCommand(opts))
 	cmd.AddCommand(newPricingCommand(opts))
 	cmd.AddCommand(newCapacityCommand(opts))
@@ -20,7 +24,11 @@ func newCapacityCommand(opts *rootOptions) *cobra.Command {
 	var dc string
 	cmd := &cobra.Command{
 		Use:   "capacity",
-		Short: "Show VM capacity (vCPU/RAM/GPU availability) per datacenter",
+		Short: "List the CPU classes and GPUs for VMs, with what is free in each datacenter",
+		Long: `List the CPU classes and GPUs for VMs, with what is free in each datacenter.
+
+CPU_CLASS is what --cpu-class takes, and a GPU model is what --gpu-model takes. A VM runs on one
+server, so LARGEST_VM is the largest one that can be created now.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
@@ -36,11 +44,33 @@ func newCapacityCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return ctx.write(resp.Msg)
+			return ctx.writeRows(resp.Msg, []string{"DATACENTER", "STATUS", "CPU_CLASS", "FREE_VCPUS", "FREE_RAM(GiB)", "LARGEST_VM", "FREE_GPUS"}, capacityRows(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&dc, "datacenter", "", "filter to one datacenter, e.g. datacenters/us-dal-1 (default: all READY/DEGRADED)")
+	cmd.Flags().StringVar(&dc, "datacenter", "", "show one datacenter, e.g. datacenters/us-dal-1 (default: all that are open)")
 	return cmd
+}
+
+func capacityRows(resp *catalogv1.GetVMCapacityResponse) [][]string {
+	var rows [][]string
+	for _, dc := range resp.GetDatacenters() {
+		if len(dc.GetByCpuClass()) == 0 {
+			rows = append(rows, []string{lastSegment(dc.GetDatacenterName()), dc.GetStatus(), "-", "-", "-", "-", "-"})
+		}
+		for _, class := range dc.GetByCpuClass() {
+			largest := "-"
+			if class.GetMaxNodeFreeVcpu() > 0 {
+				largest = fmt.Sprintf("%d vCPUs, %d GiB", class.GetMaxNodeFreeVcpu(), class.GetMaxNodeFreeRamGib())
+			}
+			var gpus []string
+			for _, gpu := range class.GetGpus() {
+				gpus = append(gpus, fmt.Sprintf("%d x %s", gpu.GetFree(), gpu.GetGpuModel()))
+			}
+			rows = append(rows, []string{lastSegment(dc.GetDatacenterName()), dc.GetStatus(), class.GetCpuClass(),
+				strconv.FormatInt(class.GetFreeVcpu(), 10), strconv.FormatInt(class.GetFreeRamGib(), 10), largest, defaultString(strings.Join(gpus, ", "), "-")})
+		}
+	}
+	return rows
 }
 
 func newDatacenterCommand(opts *rootOptions) *cobra.Command {
@@ -108,11 +138,11 @@ func newDatacenterCommand(opts *rootOptions) *cobra.Command {
 func newPricingCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "pricing", Short: "Quote VM configurations against current pricing"}
 
-	var vcpus, ramGib, bootDiskGib, extraDiskGib, publicIPv4Count int32
-	var cpuClass, quoteCurrency string
+	var vcpus, ramGib, bootDiskGib, extraDiskGib, publicIPv4Count, gpuCount int32
+	var cpuClass, gpuModel, quoteCurrency string
 	quote := &cobra.Command{
 		Use:   "quote",
-		Short: "Quote a VM configuration (vcpus + ram + disk + optional public IPv4)",
+		Short: "Show what a VM costs by the hour, and for a term paid in advance",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
@@ -130,6 +160,8 @@ func newPricingCommand(opts *rootOptions) *cobra.Command {
 				ExtraDiskGib:    extraDiskGib,
 				PublicIpv4Count: publicIPv4Count,
 				Currency:        quoteCurrency,
+				GpuModel:        gpuModel,
+				GpuCount:        gpuCount,
 			}))
 			if err != nil {
 				return err
@@ -137,9 +169,11 @@ func newPricingCommand(opts *rootOptions) *cobra.Command {
 			return ctx.write(resp.Msg)
 		},
 	}
-	quote.Flags().Int32Var(&vcpus, "vcpus", 0, "vCPU count (1-16 GiB-per-vCPU ratio enforced)")
+	quote.Flags().Int32Var(&vcpus, "vcpus", 0, "vCPU count")
 	quote.Flags().Int32Var(&ramGib, "ram-gib", 0, "RAM GiB")
-	quote.Flags().StringVar(&cpuClass, "cpu-class", "", "CPU class (e.g. cascadelake)")
+	quote.Flags().StringVar(&cpuClass, "cpu-class", "", "CPU class, e.g. cascadelake (\"metalhost catalog capacity\" lists them)")
+	quote.Flags().StringVar(&gpuModel, "gpu-model", "", "GPU model, e.g. rtx4090")
+	quote.Flags().Int32Var(&gpuCount, "gpu-count", 0, "number of GPUs (with --gpu-model)")
 	quote.Flags().Int32Var(&bootDiskGib, "boot-disk-gib", 0, "boot disk GiB")
 	quote.Flags().Int32Var(&extraDiskGib, "extra-disk-gib", 0, "extra disk GiB")
 	quote.Flags().Int32Var(&publicIPv4Count, "public-ipv4-count", 0, "public IPv4 count to include in the quote")

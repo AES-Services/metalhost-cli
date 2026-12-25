@@ -20,14 +20,15 @@ package runtime
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/AES-Services/metalhost-cli/internal/config"
+	"github.com/AES-Services/metalhost-cli/internal/httpclient"
 	"github.com/AES-Services/metalhost-cli/internal/output"
+	"github.com/AES-Services/metalhost-cli/internal/profiles"
 	"github.com/AES-Services/metalhost-cli/internal/version"
 	"github.com/AES-Services/metalhost-sdk/metalhost"
 )
@@ -84,7 +85,7 @@ func NewRootCommand(opts Options) *cobra.Command {
 	cmd.PersistentFlags().BoolVarP(&ro.quiet, "quiet", "q", false, "print only resource names (for scripting)")
 
 	cmd.AddCommand(newVersionCommand(ro))
-	cmd.AddCommand(newProfileCommand(ro))
+	cmd.AddCommand(profiles.NewCommand(func() string { return ro.configPath }, fmt.Errorf))
 	return cmd
 }
 
@@ -122,21 +123,19 @@ func RuntimeFromCommand(cmd *cobra.Command, userAgent string) (*Runtime, error) 
 }
 
 // SDKConfig converts the active Runtime into a metalhost SDK Config. Returns
-// a clear error when no endpoint is set (the most common misconfiguration).
+// a clear error when no endpoint is set (the most common misconfiguration), or
+// when the API key must not be sent to it.
 func (r *Runtime) SDKConfig() (metalhost.Config, error) {
 	if r == nil || r.Profile == nil || strings.TrimSpace(r.Profile.Endpoint) == "" {
 		return metalhost.Config{}, errors.New("endpoint is required; set METALHOST_ENDPOINT or run `metalhost profile create NAME --endpoint URL`")
 	}
-	httpClient := &http.Client{
-		Transport: metalhost.Config{
-			APIKey:    r.Profile.APIKey,
-			UserAgent: r.UserAgent,
-		}.RoundTripper(http.DefaultTransport),
+	if err := httpclient.CheckEndpoint(r.Profile.Endpoint); err != nil {
+		return metalhost.Config{}, err
 	}
 	return metalhost.Config{
 		Endpoint:   r.Profile.Endpoint,
 		APIKey:     r.Profile.APIKey,
-		HTTPClient: httpClient,
+		HTTPClient: httpclient.New(r.Profile.APIKey, r.UserAgent),
 		UserAgent:  r.UserAgent,
 	}, nil
 }
@@ -162,177 +161,6 @@ func newVersionCommand(opts *rootOptions) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return output.Write(cmd.OutOrStdout(), "table",
 				fmt.Sprintf("%s %s (%s, %s)", opts.use, version.Version, version.Commit, version.Date))
-		},
-	}
-}
-
-// ── profile subcommands ───────────────────────────────────────────────────
-//
-// Inlined here (rather than imported from internal/command) so this package
-// stays free of SDK proto descriptors. The logic is the same as the customer
-// CLI's profile commands; if behavior diverges, keep both in sync.
-
-func newProfileCommand(opts *rootOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "profile", Short: "Manage CLI profiles"}
-	cmd.AddCommand(
-		newProfileListCommand(opts),
-		newProfileCreateCommand(opts),
-		newProfileUseCommand(opts),
-		newProfileSetCommand(opts),
-		newProfileDeleteCommand(opts),
-	)
-	return cmd
-}
-
-func newProfileListCommand(opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:   "list",
-		Short: "List profiles",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load(opts.configPath)
-			if err != nil {
-				return err
-			}
-			for name := range cfg.Profiles {
-				marker := " "
-				if name == cfg.CurrentProfile {
-					marker = "*"
-				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", marker, name)
-			}
-			return nil
-		},
-	}
-}
-
-func newProfileCreateCommand(opts *rootOptions) *cobra.Command {
-	var endpoint, project, org, region string
-	cmd := &cobra.Command{
-		Use:   "create NAME",
-		Short: "Create a profile",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if endpoint == "" {
-				return errors.New("--endpoint is required")
-			}
-			cfg, err := config.Load(opts.configPath)
-			if err != nil {
-				return err
-			}
-			if cfg.Profiles == nil {
-				cfg.Profiles = map[string]*config.Profile{}
-			}
-			name := args[0]
-			cfg.Profiles[name] = &config.Profile{
-				Endpoint:     endpoint,
-				Organization: org,
-				Project:      project,
-				Region:       region,
-			}
-			if cfg.CurrentProfile == "" {
-				cfg.CurrentProfile = name
-			}
-			if err := config.Save(opts.configPath, cfg); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "created profile %q\n", name)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&endpoint, "endpoint", "", "Metalhost API endpoint")
-	cmd.Flags().StringVar(&project, "project", "", "default project")
-	cmd.Flags().StringVar(&org, "organization", "", "default organization")
-	cmd.Flags().StringVar(&region, "region", "", "default region/datacenter")
-	return cmd
-}
-
-func newProfileUseCommand(opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:   "use NAME",
-		Short: "Select active profile",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load(opts.configPath)
-			if err != nil {
-				return err
-			}
-			if cfg.Profiles[args[0]] == nil {
-				return errors.New("profile not found: " + args[0])
-			}
-			cfg.CurrentProfile = args[0]
-			if err := config.Save(opts.configPath, cfg); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "using profile %q\n", args[0])
-			return nil
-		},
-	}
-}
-
-func newProfileSetCommand(opts *rootOptions) *cobra.Command {
-	var endpoint, project, org, region, format string
-	cmd := &cobra.Command{
-		Use:   "set NAME",
-		Short: "Update profile defaults",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load(opts.configPath)
-			if err != nil {
-				return err
-			}
-			prof := cfg.Profiles[args[0]]
-			if prof == nil {
-				return errors.New("profile not found: " + args[0])
-			}
-			if endpoint != "" {
-				prof.Endpoint = endpoint
-			}
-			if project != "" {
-				prof.Project = project
-			}
-			if org != "" {
-				prof.Organization = org
-			}
-			if region != "" {
-				prof.Region = region
-			}
-			if format != "" {
-				prof.Format = format
-			}
-			if err := config.Save(opts.configPath, cfg); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "updated profile %q\n", args[0])
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&endpoint, "endpoint", "", "Metalhost API endpoint")
-	cmd.Flags().StringVar(&project, "project", "", "default project")
-	cmd.Flags().StringVar(&org, "organization", "", "default organization")
-	cmd.Flags().StringVar(&region, "region", "", "default region/datacenter")
-	cmd.Flags().StringVar(&format, "format", "", "default output format")
-	return cmd
-}
-
-func newProfileDeleteCommand(opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:   "delete NAME",
-		Short: "Delete a profile",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load(opts.configPath)
-			if err != nil {
-				return err
-			}
-			delete(cfg.Profiles, args[0])
-			if cfg.CurrentProfile == args[0] {
-				cfg.CurrentProfile = ""
-			}
-			if err := config.Save(opts.configPath, cfg); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "deleted profile %q\n", args[0])
-			return nil
 		},
 	}
 }

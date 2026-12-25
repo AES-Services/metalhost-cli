@@ -82,8 +82,8 @@ func TestUndecodableResponseMessage(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "could not decode the server response") || strings.Contains(err.Error(), "mutation") {
 		t.Fatalf("read: want a neutral decode error, got %v", err)
 	}
-	_, err = runPublicIPCommand(t, bad, "reserve", "--file", "-")
-	if err == nil || !strings.Contains(err.Error(), "could not decode the server response") || !strings.Contains(err.Error(), "mutation status is unconfirmed") {
+	_, err = runPublicIPCommand(t, bad, "reserve", "--datacenter", "datacenters/d", "--file", "-")
+	if err == nil || !strings.Contains(err.Error(), "we do not know whether the change was made") || !strings.Contains(err.Error(), "could not decode the server response") {
 		t.Fatalf("mutation: want an unconfirmed-mutation decode error, got %v", err)
 	}
 }

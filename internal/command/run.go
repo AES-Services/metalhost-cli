@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -47,6 +48,9 @@ func invokeList[Req, Resp any](cmd *cobra.Command, method unaryMethod[Req, Resp]
 				return nil, err
 			}
 			appendListItems(acc, any(next.Msg).(proto.Message))
+			if nextPageToken(any(next.Msg).(proto.Message)) == token {
+				break
+			}
 			token = nextPageToken(any(next.Msg).(proto.Message))
 		}
 		clearNextPageToken(acc)
@@ -69,18 +73,30 @@ func do[Req, Resp any](cmd *cobra.Command, cc *commandContext, method unaryMetho
 // merging every page's items into the first response and clearing the token so
 // the rendered output looks like one complete result set.
 func doList[Req, Resp any](cmd *cobra.Command, cc *commandContext, method unaryMethod[Req, Resp], req *Req, all bool) error {
-	msg, err := invokeList(cmd, method, req, all)
+	msg, err := invokeList(cmd, method, req, all || filtersRegion(cmd))
 	if err != nil {
 		return err
 	}
+	narrowToRegion(cmd, cc, msg)
 	return cc.write(msg)
 }
 
 // ── --wait: poll the returned operation to a terminal state ─────────────────
 
+// waitPoll is how long to wait before asking again. A variable so tests need not wait.
+var waitPoll = 2 * time.Second
+
+// waitRetry is how long one read of the operation may take before it is asked again.
+const waitRetry = 30 * time.Second
+
 // maybeWait inspects a response for an operation and, when --wait is set, polls
-// the Operations service until the operation reaches a terminal state (or the
-// timeout elapses), returning the final operation to render in its place.
+// the Operations service until the operation reaches a terminal state, returning
+// the message to render in its place. A response that only names its operation
+// beside a resource is rendered itself when the operation succeeded: the
+// resource's name is what the next command needs.
+//
+// A message and an error together mean that the operation ended without success:
+// the message is still the result, and the command fails.
 func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 	if !c.root.wait {
 		return msg, nil
@@ -89,46 +105,121 @@ func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 	if name == "" {
 		return msg, nil
 	}
+	fmt.Fprintf(c.root.errOut(), "The request was accepted. Waiting for %s.\n", name)
+	final, err := c.waitFor(name, c.root.waitTimeout)
+	if err == nil && namesOperationBesideResource(msg) {
+		return msg, nil
+	}
+	if final == nil {
+		return msg, err // what was started has a name, and that is all there is to go by now
+	}
+	return final, err
+}
+
+// waitFor polls an operation until it ends. An answer that does not arrive says nothing about the
+// operation, so it is asked again until the time is up. timeout 0 waits without a limit.
+func (c *commandContext) waitFor(name string, timeout time.Duration) (*opsv1.GetOperationResponse, error) {
 	client, err := c.opsClient()
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
-	var deadline time.Time
-	if c.root.waitTimeout > 0 {
-		deadline = time.Now().Add(c.root.waitTimeout)
+	ctx := c.root.context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
+	var last *opsv1.GetOperationResponse
+	silent := false
 	for {
-		resp, err := client.GetOperation(ctx, connect.NewRequest(&opsv1.GetOperationRequest{Name: name}))
-		if err != nil {
-			return nil, err
+		read, cancel := context.WithTimeout(ctx, waitRetry)
+		resp, err := client.GetOperation(read, connect.NewRequest(&opsv1.GetOperationRequest{Name: name}))
+		cancel()
+		switch {
+		case err == nil:
+			last, silent = resp.Msg, false
+			if ended, err := operationEnd(last.GetOperation()); ended {
+				return last, err
+			}
+		case ctx.Err() != nil:
+		case !worthAsking(err):
+			return last, &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: fmt.Sprintf(
+				"the request was accepted, but how it ended could not be read (%s).\nLook with `metalhost ops get %s`. Do not send the request again before that.", errorText(err), name)}
+		case !silent:
+			silent = true
+			fmt.Fprintf(c.root.errOut(), "The API does not answer (%s). Still waiting for %s.\n", errorText(err), name)
 		}
-		switch resp.Msg.GetOperation().GetState() {
-		case opsv1.State_STATE_SUCCEEDED, opsv1.State_STATE_FAILED, opsv1.State_STATE_CANCELLED:
-			return resp.Msg, nil
+		select {
+		case <-ctx.Done():
+			if c.root.context().Err() != nil {
+				return last, c.root.context().Err()
+			}
+			return last, &exitError{code: exitGeneric, message: fmt.Sprintf(
+				"timed out after %s. %s goes on; wait for it with `metalhost ops wait %s`.", timeout, name, name)}
+		case <-time.After(waitPoll):
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return resp.Msg, fmt.Errorf("timed out after %s waiting for %s", c.root.waitTimeout, name)
-		}
-		time.Sleep(2 * time.Second)
 	}
 }
 
+// operationEnd reports whether an operation has ended, and the error of one that did not succeed.
+func operationEnd(op *opsv1.Operation) (bool, error) {
+	switch op.GetState() {
+	case opsv1.State_STATE_SUCCEEDED:
+		return true, nil
+	case opsv1.State_STATE_FAILED:
+		message := op.GetName() + " failed"
+		if text := strings.TrimSpace(op.GetErrorMessage()); text != "" {
+			message += ": " + text
+		}
+		if reason := op.GetFailureReason(); reason != "" {
+			message += " (" + reason + ")"
+		}
+		return true, &exitError{code: exitGeneric, message: message}
+	case opsv1.State_STATE_CANCELLED:
+		return true, &exitError{code: exitGeneric, message: op.GetName() + " was cancelled"}
+	}
+	return false, nil
+}
+
+// worthAsking reports whether a read that failed can succeed when it is sent again.
+func worthAsking(err error) bool {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeUnknown, connect.CodeInternal,
+		connect.CodeResourceExhausted, connect.CodeAborted, connect.CodeCanceled:
+		return true
+	}
+	return false
+}
+
 // operationName returns the resource name of an operation embedded in a response
-// (an `operation` sub-message) or of an Operation message itself, else "".
+// (an `operation` sub-message or an `operation_name`) or of an Operation message
+// itself, else "".
 func operationName(msg proto.Message) string {
 	m := msg.ProtoReflect()
 	fields := m.Descriptor().Fields()
 	if fd := fields.ByName("operation"); fd != nil && fd.Kind() == protoreflect.MessageKind && !fd.IsList() && m.Has(fd) {
 		return stringSubField(m.Get(fd).Message(), "name")
 	}
-	// The message may itself be an Operation: name + a state enum field.
-	if fields.ByName("name") != nil && fields.ByName("state") != nil {
-		if fields.ByName("state").Kind() == protoreflect.EnumKind {
-			return stringSubField(m, "name")
-		}
+	// The message may itself be an Operation. Other resources have a name and a state too (a
+	// server, an order), and asking for one of those as an operation would fail a command whose
+	// request already went through.
+	if m.Descriptor().FullName() == (&opsv1.Operation{}).ProtoReflect().Descriptor().FullName() {
+		return stringSubField(m, "name")
 	}
-	return ""
+	return stringSubField(m, "operation_name")
+}
+
+func namesOperationBesideResource(msg proto.Message) bool {
+	m := msg.ProtoReflect()
+	if stringSubField(m, "operation_name") == "" {
+		return false
+	}
+	resource := false
+	m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		resource = fd.Kind() == protoreflect.MessageKind
+		return !resource
+	})
+	return resource
 }
 
 func stringSubField(m protoreflect.Message, name string) string {
@@ -166,14 +257,15 @@ func setPageToken(req proto.Message, token string) bool {
 // onto dst (used to merge paginated results).
 func appendListItems(dst, src proto.Message) {
 	dm, sm := dst.ProtoReflect(), src.ProtoReflect()
-	fd := primaryRepeatedField(dm)
-	if fd == nil {
-		return
-	}
-	dstList := dm.Mutable(fd).List()
-	srcList := sm.Get(fd).List()
-	for i := 0; i < srcList.Len(); i++ {
-		dstList.Append(srcList.Get(i))
+	fields := dm.Descriptor().Fields()
+	for i := 0; i < fields.Len(); i++ {
+		fd := fields.Get(i)
+		if !fd.IsList() || fd.Kind() != protoreflect.MessageKind {
+			continue
+		}
+		for j, more := 0, sm.Get(fd).List(); j < more.Len(); j++ {
+			dm.Mutable(fd).List().Append(more.Get(j))
+		}
 	}
 }
 
@@ -186,4 +278,63 @@ func primaryRepeatedField(m protoreflect.Message) protoreflect.FieldDescriptor {
 		}
 	}
 	return nil
+}
+
+func regionGiven(cmd *cobra.Command) bool {
+	f := cmd.Flag("region")
+	return f != nil && f.Changed
+}
+
+// filtersRegion reports whether a list has to be read to its end, because the API does not filter by
+// datacenter: a page of it can hold nothing of the one asked for. Whoever asks for a certain page
+// gets that page.
+func filtersRegion(cmd *cobra.Command) bool {
+	for _, name := range []string{"limit", "page-token", "page-size"} {
+		if f := cmd.Flag(name); f != nil && f.Changed {
+			return false
+		}
+	}
+	return regionGiven(cmd)
+}
+
+// narrowToRegion leaves the resources of other datacenters out of a list when --region was given
+// and the API cannot do it. The profile's default region never narrows a list: that would hide
+// resources without a word.
+func narrowToRegion(cmd *cobra.Command, cc *commandContext, page proto.Message) {
+	if !regionGiven(cmd) {
+		return
+	}
+	m := page.ProtoReflect()
+	fd := primaryRepeatedField(m)
+	if fd == nil {
+		return
+	}
+	one := fd.Message().Fields().ByName("datacenter_name")
+	many := fd.Message().Fields().ByName("datacenters")
+	if one == nil && (many == nil || many.Message() == nil || many.Message().Fields().ByName("datacenter_name") == nil) {
+		return
+	}
+	in := func(item protoreflect.Message) bool {
+		if one != nil {
+			return item.Get(one).String() == cc.profile.Region
+		}
+		for i, list := 0, item.Get(many).List(); i < list.Len(); i++ {
+			if stringSubField(list.Get(i).Message(), "datacenter_name") == cc.profile.Region {
+				return true
+			}
+		}
+		return false
+	}
+	list := m.Mutable(fd).List()
+	kept := 0
+	for i := 0; i < list.Len(); i++ {
+		if in(list.Get(i).Message()) {
+			list.Set(kept, list.Get(i))
+			kept++
+		}
+	}
+	if kept == 0 && list.Len() > 0 {
+		fmt.Fprintf(cc.root.errOut(), "There are %d, but none in %s.\n", list.Len(), cc.profile.Region)
+	}
+	list.Truncate(kept)
 }

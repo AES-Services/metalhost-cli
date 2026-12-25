@@ -2,9 +2,8 @@ package command
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -35,6 +34,25 @@ type rootOptions struct {
 	use         string
 	short       string
 	userAgent   string
+	// stdout is where results go: the root command's output, so SetOut applies to every command.
+	stdout func() io.Writer
+	// ctx and stderr are those of the command that runs, set right before it does.
+	ctx    context.Context
+	stderr io.Writer
+}
+
+func (o *rootOptions) context() context.Context {
+	if o.ctx == nil {
+		return context.Background()
+	}
+	return o.ctx
+}
+
+func (o *rootOptions) errOut() io.Writer {
+	if o.stderr == nil {
+		return os.Stderr
+	}
+	return o.stderr
 }
 
 type commandContext struct {
@@ -68,6 +86,7 @@ func NewRootCommandWithOptions(commandOpts RootCommandOptions) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	opts.stdout = cmd.OutOrStdout
 	cmd.PersistentFlags().StringVar(&opts.configPath, "config", "", "config file path")
 	cmd.PersistentFlags().StringVar(&opts.profile, "profile", "", "profile name")
 	cmd.PersistentFlags().StringVar(&opts.endpoint, "endpoint", "", "Metalhost API endpoint")
@@ -96,6 +115,7 @@ func AttachCustomerCommands(cmd *cobra.Command, commandOpts RootCommandOptions) 
 		use:       defaultString(commandOpts.Use, "metalhost"),
 		short:     defaultString(commandOpts.Short, "Metalhost public CLI"),
 		userAgent: defaultString(commandOpts.UserAgent, "metalhost-cli"),
+		stdout:    cmd.OutOrStdout,
 	}
 
 	prev := cmd.PersistentPreRunE
@@ -134,7 +154,7 @@ func addScopeFlags(cmd *cobra.Command, opts *rootOptions) {
 // is set, any command whose response carries an operation is polled to a
 // terminal state and the final operation is rendered in its place.
 func addWaitFlags(cmd *cobra.Command, opts *rootOptions) {
-	cmd.PersistentFlags().BoolVar(&opts.wait, "wait", false, "wait for the returned operation to finish")
+	cmd.PersistentFlags().BoolVar(&opts.wait, "wait", false, "wait until what was started has finished; fails when it failed")
 	cmd.PersistentFlags().DurationVar(&opts.waitTimeout, "wait-timeout", 10*time.Minute, "max time to wait with --wait (0 = no limit)")
 }
 
@@ -148,7 +168,6 @@ func addCustomerCommands(cmd *cobra.Command, opts *rootOptions) {
 	cmd.AddCommand(newDescribeCommand(opts))
 	cmd.AddCommand(newDeleteCommand(opts))
 	cmd.AddCommand(newApplyCommand(opts))
-	cmd.AddCommand(newDynamicDebugCommand(opts))
 	cmd.AddCommand(newIAMCommand(opts))
 	cmd.AddCommand(newAutomationCommand(opts))
 	cmd.AddCommand(newMonitoringCommand(opts))
@@ -173,8 +192,9 @@ func addCustomerCommands(cmd *cobra.Command, opts *rootOptions) {
 	cmd.AddCommand(newPublicIPCommand(opts))
 	cmd.AddCommand(newLoadBalancerCommand(opts))
 	cmd.AddCommand(newSecurityGroupCommand(opts))
-	addOctoberSubcommands(cmd, opts)
+	addRequestCommands(cmd, opts)
 	cmd.AddCommand(newCompletionCommand(cmd))
+	installNameLookup(cmd, opts)
 }
 
 func loadCommandContext(opts *rootOptions) (*commandContext, error) {
@@ -196,6 +216,11 @@ func loadCommandContext(opts *rootOptions) (*commandContext, error) {
 		// --quiet overrides any configured/explicit format: emit just names.
 		prof.Format = "name"
 	}
+	// Checked before any request: a mistyped format must not surface only when the result of an
+	// order, or of anything else that cannot be undone, is printed.
+	if err := output.CheckFormat(prof.Format); err != nil {
+		return nil, refuse("%v (set with --format, METALHOST_FORMAT or in the profile)", err)
+	}
 	// Persistent --project/--org/--region override the profile defaults for this
 	// invocation. Command-local flags of the same name still win because they're
 	// read directly at their call sites (requireProject, etc.).
@@ -208,23 +233,25 @@ func loadCommandContext(opts *rootOptions) (*commandContext, error) {
 	if opts.region != "" {
 		prof.Region = opts.region
 	}
-	return &commandContext{root: opts, config: cfg, profile: prof}, nil
+	cc := &commandContext{root: opts, config: cfg, profile: prof}
+	// The scope is taken as the tables show it, too: a bare organization, project or datacenter.
+	prof.Organization = qualifyName(prof.Organization, "organizations/")
+	prof.Region = qualifyName(prof.Region, "datacenters/")
+	prof.Project = cc.projectName(prof.Project)
+	return cc, nil
 }
 
 func (c *commandContext) sdkConfig() (metalhost.Config, error) {
 	if strings.TrimSpace(c.profile.Endpoint) == "" {
-		return metalhost.Config{}, errors.New("endpoint is required; set METALHOST_ENDPOINT or run `metalhost profile create NAME --endpoint URL`")
+		return metalhost.Config{}, refuse("endpoint is required; set METALHOST_ENDPOINT or run `metalhost profile create NAME --endpoint URL`")
 	}
-	httpClient := &http.Client{
-		Transport: metalhost.Config{
-			APIKey:    c.profile.APIKey,
-			UserAgent: c.root.userAgentString(),
-		}.RoundTripper(http.DefaultTransport),
+	if err := checkEndpoint(c.profile.Endpoint); err != nil {
+		return metalhost.Config{}, err
 	}
 	return metalhost.Config{
 		Endpoint:   c.profile.Endpoint,
 		APIKey:     c.profile.APIKey,
-		HTTPClient: httpClient,
+		HTTPClient: apiHTTPClient(c.profile.APIKey, c.root.userAgentString()),
 		UserAgent:  c.root.userAgentString(),
 	}, nil
 }
@@ -238,18 +265,44 @@ func (c *commandContext) iamClient() (iamv1connect.IamServiceClient, error) {
 }
 
 func (c *commandContext) write(value any) error {
+	msg, ok := value.(proto.Message)
+	if !ok {
+		return output.Write(c.root.stdout(), c.profile.Format, value)
+	}
 	// When --wait is set and the value is an operation-bearing response, block
 	// until the operation finishes and render the final operation instead.
-	if c.root.wait {
-		if msg, ok := value.(proto.Message); ok {
-			final, err := c.maybeWait(msg)
-			if err != nil {
-				return err
-			}
-			value = final
+	final, waitErr := c.maybeWait(msg)
+	if final != nil {
+		if err := output.Write(c.root.stdout(), c.profile.Format, final); err != nil {
+			return err
 		}
 	}
-	return output.Write(os.Stdout, c.profile.Format, value)
+	if c.namesOnly() && nextPageToken(msg) != "" {
+		fmt.Fprintf(c.root.errOut(), "These are not all: use --all, or --page-token %s for the next page.\n", nextPageToken(msg))
+	}
+	return waitErr
+}
+
+// namesOnly reports whether results are printed as bare names, where nothing says that there are
+// more of them.
+func (c *commandContext) namesOnly() bool {
+	f := strings.ToLower(strings.TrimSpace(c.profile.Format))
+	return f == "name" || f == "quiet"
+}
+
+// tableFormat reports whether results are shown to a person rather than read by a script.
+func (c *commandContext) tableFormat() bool {
+	f := strings.ToLower(strings.TrimSpace(c.profile.Format))
+	return f == "" || f == "table"
+}
+
+// writeRows prints a page of results as the given table; every other format, and an empty page,
+// is written as the response itself.
+func (c *commandContext) writeRows(page proto.Message, headers []string, rows [][]string) error {
+	if !c.tableFormat() || len(rows) == 0 {
+		return c.write(page)
+	}
+	return output.WriteRows(c.root.stdout(), headers, rows, nextPageToken(page))
 }
 
 func (o *rootOptions) userAgentString() string {
@@ -268,6 +321,10 @@ func newVersionCommand(opts *rootOptions) *cobra.Command {
 		Use:   "version",
 		Short: "Print CLI version",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			switch strings.ToLower(opts.format) {
+			case "json", "yaml":
+				return output.Write(cmd.OutOrStdout(), opts.format, map[string]string{"version": version.Version, "commit": version.Commit, "date": version.Date})
+			}
 			return output.Write(cmd.OutOrStdout(), "table", fmt.Sprintf("%s %s (%s, %s)", opts.use, version.Version, version.Commit, version.Date))
 		},
 	}
@@ -279,8 +336,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 		Short: "Authentication helpers",
 		Example: examples(`
   metalhost auth login --email you@example.com
-  metalhost auth login --oidc google
-  METALHOST_API_KEY=mk_... metalhost auth login --api-key
+  METALHOST_API_KEY=aes_... metalhost auth login --api-key
   metalhost auth whoami`),
 	}
 	cmd.AddCommand(&cobra.Command{
@@ -292,7 +348,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(ctx.profile.APIKey) == "" {
-				return errors.New("API key is required; set METALHOST_API_KEY or run `metalhost auth login --api-key`")
+				return errNoKey
 			}
 			client, err := ctx.iamClient()
 			if err != nil {
@@ -312,7 +368,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 	)
 	login := &cobra.Command{
 		Use:   "login",
-		Short: "Sign in and store credentials in the active profile (email/password, OIDC, or --api-key).",
+		Short: "Sign in with an API key or with email and password, and save it in the active profile",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			modes := 0
 			if loginAPIKey {
@@ -325,10 +381,10 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 				modes++
 			}
 			if modes == 0 {
-				return errors.New("pick a mode: --email <addr>, --oidc google|github, or --api-key")
+				return refuse("say how to sign in: --email ADDRESS, or --api-key with the key in METALHOST_API_KEY")
 			}
 			if modes > 1 {
-				return errors.New("--email, --oidc, and --api-key are mutually exclusive")
+				return refuse("use only one of --email, --api-key and --oidc")
 			}
 			if loginAPIKey {
 				return loginWithEnvAPIKey(cmd, opts)
@@ -339,42 +395,12 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 			return oidcLogin(cmd, opts, loginOIDC)
 		},
 	}
-	login.Flags().BoolVar(&loginAPIKey, "api-key", false, "read API key from METALHOST_API_KEY")
-	login.Flags().StringVar(&loginEmail, "email", "", "sign in with email + password (prompts for password)")
-	login.Flags().StringVar(&loginOIDC, "oidc", "", "sign in via OIDC provider slug (e.g. google, github) — opens browser")
+	login.Flags().BoolVar(&loginAPIKey, "api-key", false, "sign in with the API key in METALHOST_API_KEY")
+	login.Flags().StringVar(&loginEmail, "email", "", "sign in with this email address; asks for the password")
+	login.Flags().StringVar(&loginOIDC, "oidc", "", "sign in with google or github in the browser; the API does not accept this from the CLI yet")
 	cmd.AddCommand(login)
 	authFlowsCommands(cmd, opts)
 	return cmd
-}
-
-// loginWithEnvAPIKey is the legacy --api-key path: read METALHOST_API_KEY, save to active
-// profile. Kept for back-compat with existing scripted setups.
-func loginWithEnvAPIKey(cmd *cobra.Command, opts *rootOptions) error {
-	key := strings.TrimSpace(os.Getenv("METALHOST_API_KEY"))
-	if key == "" {
-		return errors.New("set METALHOST_API_KEY before running `metalhost auth login --api-key`")
-	}
-	cfg, err := config.Load(opts.configPath)
-	if err != nil {
-		return err
-	}
-	name := opts.profile
-	if name == "" {
-		name = cfg.CurrentProfile
-	}
-	if name == "" {
-		return errors.New("select a profile first with `metalhost profile use NAME`")
-	}
-	prof := cfg.Profiles[name]
-	if prof == nil {
-		return errors.New("profile not found: " + name)
-	}
-	prof.APIKey = key
-	if err := config.Save(opts.configPath, cfg); err != nil {
-		return err
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "stored API key for profile %q\n", name)
-	return nil
 }
 
 func runWithBackground(cmd *cobra.Command, fn func(context.Context) error) error {

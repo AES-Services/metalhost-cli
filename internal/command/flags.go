@@ -1,7 +1,6 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -18,7 +17,7 @@ type pageFlags struct {
 func addPageFlags(cmd *cobra.Command, f *pageFlags) {
 	cmd.Flags().Int32Var(&f.pageSize, "page-size", 50, "page size")
 	cmd.Flags().StringVar(&f.pageToken, "page-token", "", "page token")
-	cmd.Flags().Int32Var(&f.limit, "limit", 0, "maximum results to request")
+	cmd.Flags().Int32Var(&f.limit, "limit", 0, "show at most this many, from one page")
 	cmd.Flags().BoolVar(&f.all, "all", false, "fetch all pages (follow next_page_token)")
 }
 
@@ -39,7 +38,7 @@ func requireProject(ctx *commandContext, explicit string) (string, error) {
 	if ctx.profile.Project != "" {
 		return ctx.profile.Project, nil
 	}
-	return "", errors.New("project is required; pass --project or set METALHOST_PROJECT/profile default")
+	return "", refuse("project is required; pass --project or set METALHOST_PROJECT/profile default")
 }
 
 // requireOrg resolves the organization scope the same way requireProject does
@@ -53,7 +52,7 @@ func requireOrg(ctx *commandContext, explicit string) (string, error) {
 	if strings.TrimSpace(ctx.profile.Organization) != "" {
 		return ctx.profile.Organization, nil
 	}
-	return "", errors.New("organization is required; pass --org or set METALHOST_ORGANIZATION/profile default")
+	return "", refuse("organization is required; pass --org or set METALHOST_ORGANIZATION/profile default")
 }
 
 // orgOrDefault resolves the org scope but tolerates an empty result, for RPCs
@@ -90,7 +89,7 @@ func confirmDestructive(cmd *cobra.Command, yes bool, action, target string) err
 	pr := newPromptReader(cmd)
 	ans := strings.ToLower(strings.TrimSpace(pr.readLine(fmt.Sprintf("%s %s — this is irreversible. Continue? [y/N]: ", action, target))))
 	if ans != "y" && ans != "yes" {
-		return errors.New("aborted")
+		return aborted(cmd)
 	}
 	return nil
 }

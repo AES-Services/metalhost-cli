@@ -3,163 +3,67 @@ package command
 import (
 	"context"
 	"strings"
+	"time"
 
-	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
-
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // completionFunc is cobra's dynamic-completion signature.
 type completionFunc func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective)
 
-// attachNameCompleter wires a resource-name completer onto every direct
-// subcommand that takes a NAME positional (its Use contains "NAME"). This keeps
-// the wiring out of the individual command bodies — call it once after the
-// subcommands are registered.
-func attachNameCompleter(parent *cobra.Command, completer completionFunc) {
-	for _, sub := range parent.Commands() {
-		if strings.Contains(sub.Use, "NAME") {
-			sub.ValidArgsFunction = completer
-		}
-	}
-}
+// completionTime is how long a TAB may take. The shell shows nothing while it waits.
+var completionTime = 3 * time.Second
 
-// resourceNameCompleter adapts a list function into a cobra completer: it lists
-// the resource, filters by the partial token the user has typed, and tells the
-// shell not to fall back to filename completion. Any error (no project, network
-// failure) yields no suggestions rather than a broken prompt.
-func resourceNameCompleter(opts *rootOptions, list func(context.Context, *commandContext) ([]string, error)) completionFunc {
-	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		if len(args) > 0 {
+// completeNames suggests the names of one kind of resource for the first argument: the display name
+// or hostname, and the ID of what has none or shares it. Any error (no project, network failure)
+// yields no suggestions rather than a broken prompt.
+func completeNames(opts *rootOptions, kindName string) completionFunc {
+	return func(cmd *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
+		kind := nameKinds[kindName]
+		if len(args) > 0 || kind.list == "" {
 			return nil, cobra.ShellCompDirectiveNoFileComp
-		}
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
 		}
 		cc, err := loadCommandContext(opts)
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		names, err := list(ctx, cc)
+		ctx, cancel := context.WithTimeout(opts.context(), completionTime)
+		defer cancel()
+		cmd.SetContext(ctx)
+		scopes, _, err := scopesOf(cmd, cc, kind)
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		out := make([]string, 0, len(names))
-		for _, n := range names {
-			if toComplete == "" || strings.Contains(n, toComplete) {
-				out = append(out, n)
+		var names, labels []string
+		times := map[string]int{}
+		for _, scope := range scopes {
+			err := eachListed(cmd, cc, kind, scope, func(item protoreflect.Message) {
+				label := displayName(item)
+				if label == "" {
+					label = stringSubField(item, "hostname")
+				}
+				names, labels = append(names, ownName(item)), append(labels, label)
+				times[label]++
+			})
+			if err != nil {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+		}
+		var out []string
+		for i, name := range names {
+			id, label := lastPart(name), labels[i]
+			switch {
+			case strings.Contains(typed, "/"):
+				if strings.HasPrefix(name, typed) {
+					out = append(out, name+"\t"+label)
+				}
+			case label != "" && times[label] == 1 && !strings.ContainsAny(label, " \t/") && strings.HasPrefix(label, typed):
+				out = append(out, label+"\t"+id)
+			case strings.HasPrefix(id, typed):
+				out = append(out, id+"\t"+label)
 			}
 		}
 		return out, cobra.ShellCompDirectiveNoFileComp
 	}
-}
-
-func vmNameCompleter(opts *rootOptions) completionFunc {
-	return resourceNameCompleter(opts, func(ctx context.Context, cc *commandContext) ([]string, error) {
-		project, err := requireProject(cc, "")
-		if err != nil {
-			return nil, err
-		}
-		client, err := cc.computeClient()
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.ListVirtualMachines(ctx, connect.NewRequest(&computev1.ListVirtualMachinesRequest{ProjectName: project, PageSize: 200}))
-		if err != nil {
-			return nil, err
-		}
-		names := make([]string, 0, len(resp.Msg.GetVirtualMachines()))
-		for _, vm := range resp.Msg.GetVirtualMachines() {
-			names = append(names, vm.GetName())
-		}
-		return names, nil
-	})
-}
-
-func sshKeyNameCompleter(opts *rootOptions) completionFunc {
-	return resourceNameCompleter(opts, func(ctx context.Context, cc *commandContext) ([]string, error) {
-		project, err := requireProject(cc, "")
-		if err != nil {
-			return nil, err
-		}
-		client, err := cc.sshKeyClient()
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.ListSSHKeys(ctx, connect.NewRequest(&computev1.ListSSHKeysRequest{ProjectName: project, PageSize: 200}))
-		if err != nil {
-			return nil, err
-		}
-		names := make([]string, 0, len(resp.Msg.GetSshKeys()))
-		for _, k := range resp.Msg.GetSshKeys() {
-			names = append(names, k.GetName())
-		}
-		return names, nil
-	})
-}
-
-func diskNameCompleter(opts *rootOptions) completionFunc {
-	return resourceNameCompleter(opts, func(ctx context.Context, cc *commandContext) ([]string, error) {
-		project, err := requireProject(cc, "")
-		if err != nil {
-			return nil, err
-		}
-		client, err := cc.storageClient()
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.ListDisks(ctx, connect.NewRequest(&storagev1.ListDisksRequest{ProjectName: project, PageSize: 200}))
-		if err != nil {
-			return nil, err
-		}
-		names := make([]string, 0, len(resp.Msg.GetDisks()))
-		for _, d := range resp.Msg.GetDisks() {
-			names = append(names, d.GetName())
-		}
-		return names, nil
-	})
-}
-
-func fileShareNameCompleter(opts *rootOptions) completionFunc {
-	return resourceNameCompleter(opts, func(ctx context.Context, cc *commandContext) ([]string, error) {
-		project, err := requireProject(cc, "")
-		if err != nil {
-			return nil, err
-		}
-		client, err := cc.storageClient()
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.ListFileShares(ctx, connect.NewRequest(&storagev1.ListFileSharesRequest{ProjectName: project, PageSize: 200}))
-		if err != nil {
-			return nil, err
-		}
-		names := make([]string, 0, len(resp.Msg.GetFileShares()))
-		for _, f := range resp.Msg.GetFileShares() {
-			names = append(names, f.GetName())
-		}
-		return names, nil
-	})
-}
-
-func firewallNameCompleter(opts *rootOptions) completionFunc {
-	return resourceNameCompleter(opts, func(ctx context.Context, cc *commandContext) ([]string, error) {
-		client, err := cc.networkClient()
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.ListFirewallRules(ctx, connect.NewRequest(&networkv1.ListFirewallRulesRequest{PageSize: 200}))
-		if err != nil {
-			return nil, err
-		}
-		names := make([]string, 0, len(resp.Msg.GetFirewallRules()))
-		for _, r := range resp.Msg.GetFirewallRules() {
-			names = append(names, r.GetName())
-		}
-		return names, nil
-	})
 }
