@@ -1,0 +1,216 @@
+package command
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// shellSplit undoes shellWord.
+func shellSplit(line string) (words []string) {
+	word, quoted, begun, escaped := "", false, false, false
+	for _, r := range line {
+		switch {
+		case escaped:
+			word, escaped = word+string(r), false
+		case r == '\\' && !quoted:
+			escaped = true
+		case r == '\'':
+			quoted, begun = !quoted, true
+		case r == ' ' && !quoted:
+			if begun {
+				words = append(words, word)
+			}
+			word, begun = "", false
+		default:
+			word, begun = word+string(r), true
+		}
+	}
+	if begun {
+		words = append(words, word)
+	}
+	return words
+}
+
+// After a lost answer, the command that the error shows sends exactly the same request, also when
+// the change was made and the resource has another name and version by now.
+func TestTheRetryCommandSendsTheSameRequest(t *testing.T) {
+	const vpc = `{"vpc":{"name":"projects/p/vpcs/1","displayName":"a b","version":"4"}}`
+	const nic = `{"interfaces":[{"id":"a","generation":"3","addresses":[{"leaseId":"l1","addressRange":"10.0.0.9/32"}]}]}`
+	ownID := []string{"--request-id", "5b84a7cc-93ed-4a00-8f46-9a86a68da846"}
+	for name, tc := range map[string]struct {
+		method  string
+		answers map[string][]string
+		later   map[string]string // what the API answers after the change
+		args    []string
+	}{
+		"renamed": {"UpdateVpc", map[string][]string{"ListVpcs": {`{"vpcs":[{"name":"projects/p/vpcs/1","displayName":"a b"}]}`}, "GetVpc": {vpc}},
+			map[string]string{"ListVpcs": `{}`, "GetVpc": `{"vpc":{"name":"projects/p/vpcs/1","displayName":"it's","version":"5"}}`},
+			[]string{"vpc", "update", "a b", "--display-name", "it's"}},
+		"own request ID": {"UpdateVpc", map[string][]string{"GetVpc": {vpc}},
+			map[string]string{"GetVpc": `{"vpc":{"name":"projects/p/vpcs/1","displayName":"b","version":"5"}}`},
+			append([]string{"vpc", "update", "projects/p/vpcs/1", "--display-name", "b"}, ownID...)},
+		"delete KIND": {"DeleteLoadBalancer", map[string][]string{"ListLoadBalancers": {`{"loadBalancers":[{"name":"projects/p/load-balancers/1","displayName":"web"}]}`}, "GetLoadBalancer": {`{"loadBalancer":{"generation":"7"}}`}},
+			map[string]string{"ListLoadBalancers": `{}`, "GetLoadBalancer": refusal + "not_found gone"},
+			[]string{"delete", "load-balancer", "web", "--yes"}},
+		"address of an alias": {"RemoveVmIpv4Alias", map[string][]string{"GetVmNetworkInterfaces": {nic}},
+			map[string]string{"GetVmNetworkInterfaces": `{"interfaces":[{"id":"a","generation":"4"}]}`},
+			[]string{"vm", "network", "alias", "remove", "virtual-machines/1", "--lease-id", "10.0.0.9"}},
+		"a switch and a list": {"UpdateVmInternetPolicy", map[string][]string{"GetVmInternetPolicy": {`{"policy":{"generation":"2","allowIpv6Internet":true}}`}},
+			map[string]string{"GetVmInternetPolicy": `{"policy":{"generation":"3"}}`},
+			[]string{"vm", "network", "internet-policy", "set", "virtual-machines/1", "--allow-outbound-internet=false"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.answers[tc.method] = []string{noAnswer}
+			api := newFakeAPI(t, tc.answers)
+			got := api.run(t, tc.args...)
+			if got.code != exitUnavailable {
+				t.Fatalf("code %d:\n%s", got.code, got.stderr)
+			}
+			first := api.sent(tc.method)[0].body
+			lines := strings.Split(strings.TrimSpace(got.stderr), "\n")
+			words := shellSplit(strings.TrimSpace(lines[len(lines)-1]))
+
+			api.answer(tc.method, `{}`)
+			for method, answer := range tc.later {
+				api.answer(method, answer)
+			}
+			sent := len(api.sent(tc.method))
+			got = runCLI(t, "", words[1:]...)
+			if calls := api.sent(tc.method); got.code != 0 || len(calls) != sent+1 || calls[sent].body != first {
+				t.Fatalf("%q: code %d\n%s\nfirst  %s\nsecond %+v", words, got.code, got.stderr, first, calls[sent:])
+			}
+		})
+	}
+}
+
+// "delete KIND" has always asked, also where the command it runs was released without a question.
+func TestDeleteKindNeedsAYes(t *testing.T) {
+	for kind, name := range map[string]string{
+		"vpc": "projects/p/vpcs/1", "public-ip": "projects/p/public-ips/1", "webhook": "webhook-subscriptions/1", "ssh-key": "projects/p/sshKeys/1",
+		"security-group": "projects/p/securityGroups/1", "load-balancer": "projects/p/load-balancers/1", "vm": "virtual-machines/1",
+		"disk": "projects/p/disks/1", "file-share": "projects/p/fileShares/1",
+	} {
+		for _, stdin := range []string{"", "n\n"} {
+			api := newFakeAPI(t, map[string][]string{
+				"GetVpc": {`{"vpc":{"version":"1"}}`}, "GetPublicIp": {`{"publicIp":{"generation":"1"}}`}, "GetLoadBalancer": {`{"loadBalancer":{"generation":"1"}}`},
+				"GetSubscription": {`{"subscription":{"name":"webhook-subscriptions/1"}}`}, "ListSSHKeys": {`{"sshKeys":[{"name":"projects/p/sshKeys/1"}]}`},
+				"ListFileShares": {`{"fileShares":[{"name":"projects/p/fileShares/1"}]}`}, "GetVirtualMachine": {`{"virtualMachine":{"name":"virtual-machines/1"}}`},
+			})
+			api.stdin = stdin
+			got := api.run(t, "delete", kind, name)
+			for _, call := range api.calls {
+				if strings.HasPrefix(call.method, "Delete") || strings.HasPrefix(call.method, "Release") {
+					t.Errorf("%s, stdin %q: %s", kind, stdin, call.method)
+				}
+			}
+			if got.code == 0 {
+				t.Errorf("%s, stdin %q: code 0", kind, stdin)
+			}
+			requireText(t, kind, got.stderr, "nothing was changed")
+		}
+	}
+}
+
+// Names belong to the project that the command names, and not to the one in use.
+func TestNamesAreLookedUpInTheProjectOfTheCommand(t *testing.T) {
+	for _, args := range [][]string{
+		{"firewall", "create", "--project", "projects/other", "--vm", "web", "--port", "22/tcp"},
+		{"vm", "snapshot", "list", "--project", "projects/other", "--vm", "web"},
+	} {
+		api := newFakeAPI(t, map[string][]string{"ListVirtualMachines": {`{"virtualMachines":[{"name":"virtual-machines/1","hostname":"web"}]}`}, "CreateFirewallRule": {`{}`}, "ListVmSnapshots": {`{}`}})
+		t.Setenv("METALHOST_PROJECT", "projects/p")
+		if got := runCLI(t, "", append([]string{"--endpoint", api.url, "--region", "d"}, args...)...); got.code != 0 {
+			t.Fatal(got.stderr)
+		}
+		requireText(t, args[0], api.only(t, "ListVirtualMachines").body, "projects/other")
+	}
+
+	api := newFakeAPI(t, map[string][]string{"GetVmInternetPolicy": {`{"policy":{"generation":"2"}}`}, "GetVmNetworkInterfaces": {`{"interfaces":[{"id":"a","generation":"3"}]}`}, "AddVmIpv4Alias": {`{}`}})
+	t.Setenv("METALHOST_PROJECT", "projects/p")
+	if got := runCLI(t, `{"projectName":"projects/other","targetVm":"virtual-machines/1"}`, "--endpoint", api.url, "vm", "network", "alias", "add", "--file", "-"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the read", api.only(t, "GetVmNetworkInterfaces").body, "projects/other")
+}
+
+func TestAPublicIPIsNamedByItsAddress(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"ListPublicIps": {`{"publicIps":[{"name":"projects/p/public-ips/1","ipAddress":"203.0.113.7"}]}`}, "GetPublicIp": {`{}`}})
+	if got := api.run(t, "public-ip", "get", "203.0.113.7"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "GetPublicIp").body, "projects/p/public-ips/1")
+
+	// The same flag takes addresses here, and an alert destination elsewhere.
+	api = newFakeAPI(t, map[string][]string{"CreateFirewallRule": {`{}`}})
+	if got := api.run(t, "firewall", "create", "--vm", "virtual-machines/1", "--direction", "egress", "--port", "53/udp", "--destination", "1.1.1.1"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+}
+
+// A key can belong to a service account, and a key that was replaced can have the name of the new one.
+func TestKeysOfServiceAccountsHaveNames(t *testing.T) {
+	accounts := `{"serviceAccounts":[{"name":"projects/p/serviceAccounts/1"}]}`
+	own := `{"credentials":[{"name":"automation-credentials/aa","displayName":"ci","revokedAtUnix":"5"},{"name":"automation-credentials/bb","displayName":"ci"}]}`
+	api := newFakeAPI(t, map[string][]string{"ListServiceAccounts": {accounts}, "ListCredentials": {own, `{"credentials":[{"name":"automation-credentials/cc","displayName":"deploy"}]}`}, "RevokeCredential": {`{}`}})
+	if got := api.run(t, "automation", "keys", "revoke", "deploy"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "RevokeCredential").body, "automation-credentials/cc")
+
+	api = newFakeAPI(t, map[string][]string{"ListServiceAccounts": {refusal + "permission_denied no"}, "ListCredentials": {own}, "RevokeCredential": {`{}`}})
+	if got := api.run(t, "automation", "keys", "revoke", "ci"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+	requireText(t, "the request", api.only(t, "RevokeCredential").body, "automation-credentials/bb")
+}
+
+func TestNothingOfTheAnswerIsLost(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"GetIncident": {
+		`{"incident":{"id":"i"},"transitions":[{"id":"t1"}],"deliveries":[{"id":"d1"}],"nextPageToken":"m"}`,
+		`{"incident":{"id":"i"},"transitions":[{"id":"t2"}],"deliveries":[{"id":"d2"}]}`,
+	}})
+	got := api.run(t, "monitoring", "incidents", "get", "i", "--all", "-o", "json")
+	requireText(t, "stdout", got.stdout, `"t1"`, `"t2"`, `"d1"`, `"d2"`)
+
+	// The resource was made, so its name is printed, whatever the operation does.
+	quickPolls(t)
+	api = newFakeAPI(t, map[string][]string{"CreateVpc": {`{"vpc":{"name":"projects/p/vpcs/1"},"operationName":"operations/1"}`}, "GetOperation": {refusal + "permission_denied no"}})
+	got = api.run(t, "vpc", "create", "--display-name", "x", "--wait", "-o", "json")
+	if got.code == 0 {
+		t.Error("code 0")
+	}
+	requireText(t, "stdout", got.stdout, "projects/p/vpcs/1")
+
+	// The old codes stop working, so the new ones have to be seen.
+	for _, args := range [][]string{{"-q"}, {"-o", "quiet"}, {}} {
+		api = newFakeAPI(t, map[string][]string{"RegenerateRecoveryCodes": {`{"recoveryCodes":["one-code","two-code"]}`}})
+		got = api.run(t, append([]string{"iam", "mfa", "regenerate-recovery-codes", "123456"}, args...)...)
+		requireText(t, "stdout", got.stdout+got.stderr, "one-code", "two-code")
+	}
+}
+
+// A short project name belongs to the organization of the profile that it is written to.
+func TestAProfileKeepsItsProjectAsTyped(t *testing.T) {
+	newFakeAPI(t, nil)
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	for _, args := range [][]string{
+		{"profile", "create", "work", "--endpoint", "https://api.example.com", "--organization", "acme", "--project", "web"},
+		{"profile", "use", "work"},
+		{"profile", "create", "home", "--endpoint", "https://api.example.com", "--organization", "organizations/beta", "--project", "shop"},
+	} {
+		if got := runCLI(t, "", append([]string{"--config", config}, args...)...); got.code != 0 {
+			t.Fatalf("%v: %s", args, got.stderr)
+		}
+	}
+	saved, err := os.ReadFile(config)
+	if err != nil || strings.Contains(string(saved), "acme/projects/shop") || !strings.Contains(string(saved), "shop") {
+		t.Fatalf("%v:\n%s", err, saved)
+	}
+
+	t.Setenv("METALHOST_PROFILE", "ci") // there is none yet
+	if got := runCLI(t, "", "--config", config, "profile", "create", "ci", "--endpoint", "https://api.example.com", "--project", "projects/site", "--region", "d"); got.code != 0 {
+		t.Fatal(got.stderr)
+	}
+}

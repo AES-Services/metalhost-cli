@@ -3,12 +3,14 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
@@ -206,6 +208,58 @@ func (f *requestFlag) value(input *dynamicpb.Message) (protoreflect.Value, error
 		return protoreflect.ValueOfInt64(f.number), nil
 	}
 	return protoreflect.ValueOfString(f.text), nil
+}
+
+// words are the flag as a person would type it, with the value that the request has.
+func (f *requestFlag) words(input *dynamicpb.Message) []string {
+	v, name := input.Get(f.field), "--"+f.name
+	switch {
+	case f.field.IsList():
+		var words []string
+		for i := 0; i < v.List().Len(); i++ {
+			words = append(words, name, shellWord(v.List().Get(i).String()))
+		}
+		if len(words) == 0 {
+			words = []string{name, "''"}
+		}
+		return words
+	case f.field.Kind() == protoreflect.BoolKind:
+		return []string{fmt.Sprintf("%s=%t", name, v.Bool())}
+	case f.field.Kind() == protoreflect.EnumKind:
+		if value := f.field.Enum().Values().ByNumber(v.Enum()); value != nil {
+			return []string{name, strings.TrimPrefix(string(value.Name()), enumPrefix(f.field.Enum()))}
+		}
+	}
+	return []string{name, shellWord(fmt.Sprint(v.Interface()))}
+}
+
+// flagWords are a flag that is set, as a person would type it.
+func flagWords(f *pflag.Flag) []string {
+	name := "--" + f.Name
+	if list, ok := f.Value.(pflag.SliceValue); ok {
+		var words []string
+		for _, text := range list.GetSlice() {
+			words = append(words, name, shellWord(text))
+		}
+		return words
+	}
+	if f.Value.Type() == "bool" {
+		if f.Value.String() == "true" {
+			return []string{name}
+		}
+		return []string{name + "=" + f.Value.String()}
+	}
+	return []string{name, shellWord(f.Value.String())}
+}
+
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
+
+// shellWord quotes text for a shell where that is needed.
+func shellWord(text string) string {
+	if plainWord.MatchString(text) {
+		return text
+	}
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }
 
 // unixTime reads a date, a time with its zone, or seconds since 1970.

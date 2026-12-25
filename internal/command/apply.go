@@ -161,6 +161,7 @@ A VM is created with "metalhost vm apply -f FILE".`,
 			if err != nil {
 				return err
 			}
+			man.parent = cc.projectName(man.parent)
 			res, fields, err := man.resource()
 			if err != nil {
 				return err
@@ -212,10 +213,10 @@ func parseManifest(raw []byte, kind, parent string) (*applyManifest, error) {
 				return nil, refuse("%q is not known beside \"spec\": the file may have kind, parent and spec, and the fields of the resource belong below spec", field)
 			}
 		}
-		if given, err = agreed("kind", kind, doc["kind"], kindKey); err != nil {
+		if given, err = agreed("kind", kind, doc["kind"], func(a, b string) bool { return kindKey(a) == kindKey(b) }); err != nil {
 			return nil, err
 		}
-		if parent, err = agreed("parent", parent, doc["parent"], lastSegment); err != nil {
+		if parent, err = agreed("parent", parent, doc["parent"], sameProject); err != nil {
 			return nil, err
 		}
 		if given == "" {
@@ -280,9 +281,16 @@ func datesAsText(n *yaml.Node) {
 	}
 }
 
-// agreed is the value that a flag and the file give, which must not differ. key is what counts when
-// they are compared.
-func agreed(what, fromFlag string, inFile any, key func(string) string) (string, error) {
+// sameProject compares two names of a project, of which either can be without its organization.
+func sameProject(a, b string) bool {
+	if strings.HasPrefix(a, "organizations/") && strings.HasPrefix(b, "organizations/") {
+		return a == b
+	}
+	return lastSegment(a) == lastSegment(b)
+}
+
+// agreed is the value that a flag and the file give, which must not differ.
+func agreed(what, fromFlag string, inFile any, same func(a, b string) bool) (string, error) {
 	fromFlag = strings.TrimSpace(fromFlag)
 	if inFile == nil {
 		return fromFlag, nil
@@ -292,8 +300,11 @@ func agreed(what, fromFlag string, inFile any, key func(string) string) (string,
 		return "", refuse("%q in the file must be text", what)
 	}
 	text = strings.TrimSpace(text)
-	if text != "" && fromFlag != "" && key(text) != key(fromFlag) {
+	if text != "" && fromFlag != "" && !same(text, fromFlag) {
 		return "", refuse("--%s says %s, and the file says %s; nothing was sent", what, fromFlag, text)
+	}
+	if strings.HasPrefix(text, "organizations/") {
+		return text, nil // the whole name of the same project
 	}
 	return cmp.Or(fromFlag, text), nil
 }
@@ -368,8 +379,8 @@ func wantedValue(fd protoreflect.FieldDescriptor) string {
 func applyCreate(cmd *cobra.Command, cc *commandContext, client storagev1connect.StorageServiceClient, man *applyManifest, res proto.Message, fields []protoreflect.FieldDescriptor, key string) error {
 	m := res.ProtoReflect()
 	project := man.parent
-	for _, other := range []string{strings.TrimSpace(cc.root.project), stringSubField(m, "project_name")} {
-		if project != "" && other != "" && lastSegment(project) != lastSegment(other) {
+	for _, other := range []string{cc.projectName(cc.root.project), cc.projectName(stringSubField(m, "project_name"))} {
+		if project != "" && other != "" && !sameProject(project, other) {
 			return refuse("the project is given twice, as %s and as %s; nothing was sent", project, other)
 		}
 		project = cmp.Or(project, other)
@@ -406,7 +417,7 @@ func applyUpdate(cmd *cobra.Command, cc *commandContext, client storagev1connect
 	if !ok || project == "" || id == "" {
 		return refuse("%q is not the name of a %s; want projects/PROJECT/%s/ID. To create a %s, leave out \"name\"", name, kind.word, kind.collection, kind.word)
 	}
-	if man.parent != "" && lastSegment(man.parent) != lastSegment(project) {
+	if man.parent != "" && !sameProject(man.parent, project) {
 		return refuse("%s is not in %s; nothing was sent", name, man.parent)
 	}
 	current, err := kind.read(cmd, client, name)

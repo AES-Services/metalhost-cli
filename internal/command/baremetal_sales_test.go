@@ -1260,7 +1260,7 @@ func TestOrdersPayThatPaidNothingFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			order := unpaidOrder()
 			tc.change(order)
-			got := runSales(t, &salesAPI{orders: []*baremetalv1.BareMetalOrder{order}}, false, "", "orders", "pay", "o-1", "-o", "json")
+			got := runSales(t, &salesAPI{orders: []*baremetalv1.BareMetalOrder{order}}, false, "", "orders", "pay", "o-1", "--yes", "-o", "json")
 			if got.code != 1 {
 				t.Fatalf("code %d:\n%s", got.code, got.stderr)
 			}
@@ -1292,6 +1292,18 @@ func TestOrdersPay(t *testing.T) {
 		t.Fatalf("code %d, retried %v:\n%s", got.code, api.retried, got.stderr)
 	}
 	requireText(t, "stdout", got.stdout, "bare-metal-orders/order-of-web-1")
+}
+
+// It takes money, so it says how much and asks.
+func TestOrdersPayAsks(t *testing.T) {
+	for _, terminal := range []bool{true, false} {
+		api := &salesAPI{orders: []*baremetalv1.BareMetalOrder{unpaidOrder()}}
+		got := runSales(t, api, terminal, "n\n", "orders", "pay", "o-1")
+		if got.code != 1 || api.retried != nil {
+			t.Fatalf("terminal %t: code %d, retried %v", terminal, got.code, api.retried)
+		}
+		requireText(t, "stderr", got.stderr, "$900.00 before tax", "Pay it now?", "nothing was changed")
+	}
 }
 
 func TestSavedPricesDelete(t *testing.T) {
@@ -1750,8 +1762,8 @@ func TestISODeleteAsksFirst(t *testing.T) {
 	}{
 		{"answered", true, "y\n", nil, 0, "Delete ISO isos/acme/one.iso"},
 		{"declined", true, "n\n", nil, 1, "aborted; nothing was changed\n"},
-		// Scripts written before the question existed fail, and are told how to go on.
-		{"nobody to answer", false, "", nil, 1, "To run this without the question, add --yes"},
+		// Scripts were written before the question existed.
+		{"nobody to answer", false, "", nil, 0, ""},
 		{"from a script", false, "", []string{"--yes"}, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

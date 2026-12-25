@@ -1160,12 +1160,26 @@ late, the command shows from which date. You cancel that server with
 	}
 	cancel.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
 
+	var payYes bool
 	pay := &cobra.Command{
 		Use:   "pay ORDER",
 		Short: "Try an order's advance payment again now, after adding funds",
-		Args:  cobra.ExactArgs(1),
+		Long: `Try an order's advance payment again now, after adding funds to the wallet. The amount is shown
+first, and you are asked before it is paid.`,
+		Args: cobra.ExactArgs(1),
 		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
 			name := qualifyName(args[0], orderPrefix)
+			got, err := client.GetBareMetalOrder(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalOrderRequest{Name: name}))
+			if err != nil {
+				return err
+			}
+			if due := got.Msg.GetOrder(); due.GetState() == baremetalv1.OrderState_ORDER_STATE_SIGN_AND_PAY {
+				fmt.Fprintf(cmd.ErrOrStderr(), "The advance payment of order %s is %s before tax. It is taken from your wallet. If the wallet has too little and tops itself up, your card is charged.\n",
+					defaultString(due.GetReference(), lastSegment(name)), output.Money(due.GetPrepaymentTotalMinor(), due.GetCurrency()))
+				if err := confirm(cmd, payYes, "Pay it now?"); err != nil {
+					return err
+				}
+			}
 			resp, err := client.RetryBareMetalOrderPayment(cmd.Context(), connect.NewRequest(&baremetalv1.RetryBareMetalOrderPaymentRequest{Name: name}))
 			if err != nil {
 				return unknownOr(err, "the payment went through", "metalhost baremetal orders get "+lastSegment(name))
@@ -1181,6 +1195,8 @@ late, the command shows from which date. You cancel that server with
 			return nil
 		}),
 	}
+
+	pay.Flags().BoolVar(&payYes, "yes", false, "pay without asking")
 
 	cmd.AddCommand(list, get, cancel, bmCancelServerCommand(opts), pay)
 	return cmd

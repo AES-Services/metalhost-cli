@@ -239,7 +239,7 @@ The length and the price are shown first. At a terminal the command then asks be
 				return err
 			}
 			req := connect.NewRequest(&baremetalv1.RenewBareMetalNowRequest{Name: name})
-			sent := retryKey(cmd, key, "renewal")
+			sent := renewalKey(cmd, key, got.Msg.GetInstance().GetCommitmentEndAtUnix())
 			req.Header().Set("Idempotency-Key", sent)
 			resp, err := client.RenewBareMetalNow(cmd.Context(), req)
 			if err != nil {
@@ -719,7 +719,7 @@ func bmISODeleteCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := confirmDestructive(cmd, yes, "Delete ISO", objectKey); err != nil {
+			if err := askAtTerminal(cmd, yes, "", fmt.Sprintf("Delete ISO %s for good?", objectKey)); err != nil {
 				return err
 			}
 			client, err := ctx.bareMetalClient()

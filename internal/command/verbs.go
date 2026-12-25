@@ -237,6 +237,10 @@ too, add --delete-disks.`,
 					return err
 				}
 			}
+			if own.Annotations == nil {
+				own.Annotations = map[string]string{}
+			}
+			own.Annotations[alwaysAsks] = "yes"
 			own.SetContext(cmd.Context())
 			return own.RunE(own, args[1:])
 		},

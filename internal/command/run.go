@@ -111,7 +111,7 @@ func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 		return msg, nil
 	}
 	if final == nil {
-		return nil, err
+		return msg, err // what was started has a name, and that is all there is to go by now
 	}
 	return final, err
 }
@@ -257,14 +257,15 @@ func setPageToken(req proto.Message, token string) bool {
 // onto dst (used to merge paginated results).
 func appendListItems(dst, src proto.Message) {
 	dm, sm := dst.ProtoReflect(), src.ProtoReflect()
-	fd := primaryRepeatedField(dm)
-	if fd == nil {
-		return
-	}
-	dstList := dm.Mutable(fd).List()
-	srcList := sm.Get(fd).List()
-	for i := 0; i < srcList.Len(); i++ {
-		dstList.Append(srcList.Get(i))
+	fields := dm.Descriptor().Fields()
+	for i := 0; i < fields.Len(); i++ {
+		fd := fields.Get(i)
+		if !fd.IsList() || fd.Kind() != protoreflect.MessageKind {
+			continue
+		}
+		for j, more := 0, sm.Get(fd).List(); j < more.Len(); j++ {
+			dm.Mutable(fd).List().Append(more.Get(j))
+		}
 	}
 }
 

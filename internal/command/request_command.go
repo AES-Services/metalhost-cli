@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
@@ -23,6 +24,9 @@ type oneRequest struct {
 	input *dynamicpb.Message
 	// given are the request's fields that the person set, in the file or with a flag.
 	given map[string]bool
+	flags []*requestFlag
+	// argument is the field that the word after the command stands for.
+	argument string
 }
 
 func (r *oneRequest) text(field string) string { return stringSubField(r.input, field) }
@@ -82,7 +86,7 @@ func observabilityRPC(opts *rootOptions, use, service, method string, write, sec
 		if err != nil {
 			return err
 		}
-		r := &oneRequest{cmd: cmd, cc: cc, input: dynamicpb.NewMessage(md.Input()), given: map[string]bool{}}
+		r := &oneRequest{cmd: cmd, cc: cc, input: dynamicpb.NewMessage(md.Input()), given: map[string]bool{}, flags: flags, argument: argument}
 		if file != "" {
 			raw, err := readRequest(cmd, file)
 			if err != nil {
@@ -105,6 +109,9 @@ func observabilityRPC(opts *rootOptions, use, service, method string, write, sec
 			if cmd.Flags().Changed(f.name) {
 				r.given[string(f.field.Name())] = true
 			}
+		}
+		if project := r.text("project_name"); project != "" {
+			cc.profile.Project = project // the file can name another project than the one in use
 		}
 		if write && file == "" && len(r.given) == 0 {
 			return refuse("say what to do with flags, or give the request as JSON with --file. `metalhost %s --help` shows both", commandKey(cmd))
@@ -282,7 +289,7 @@ func (r *oneRequest) read(md protoreflect.MethodDescriptor, all bool) error {
 // change sends a request that changes something. A request with an ID can be sent again without
 // doing it twice, so the ID is said before the request leaves.
 func (r *oneRequest) change(md protoreflect.MethodDescriptor, secretFile string) error {
-	retry := r.retryFlags()
+	retry := r.retryCommand()
 	var secret *os.File
 	if secretFile != "" {
 		var err error
@@ -304,7 +311,7 @@ func (r *oneRequest) change(md protoreflect.MethodDescriptor, secretFile string)
 		}
 		next := "Look whether it was made before you run the command again."
 		if retry != "" {
-			next = "Run the same command again" + retry + ". It is not done twice."
+			next = "Run this. It is not done twice:\n  " + retry
 		}
 		return &exitError{code: exitUnavailable, cause: err, message: fmt.Sprintf("we do not know whether the change was made (%s).\n%s", errorText(err), next)}
 	}
@@ -316,35 +323,66 @@ func (r *oneRequest) change(md protoreflect.MethodDescriptor, secretFile string)
 	if kind := nameKinds[argumentKindOf(r.cmd)]; kind.title != "" && strings.HasPrefix(string(md.Name()), "Delete") {
 		return writeDeleted(r.cmd, r.cc, kind.title, r.text("name"), answer)
 	}
+	if fd := answer.ProtoReflect().Descriptor().Fields().ByName("recovery_codes"); fd != nil {
+		// They are shown once, so -q must not leave them out.
+		var codes []string
+		for i, list := 0, answer.ProtoReflect().Get(fd).List(); i < list.Len(); i++ {
+			codes = append(codes, list.Get(i).String())
+		}
+		return writeSecret(r.cc, answer, codes...)
+	}
 	return r.cc.write(answer)
 }
 
-// retryFlags gives the request an ID when it has none, and returns what has to be added to the same
-// command to send exactly the same request. It is empty when the request takes no ID.
-func (r *oneRequest) retryFlags() string {
-	fields := r.input.Descriptor().Fields()
+// retryCommand gives the request an ID when it has none, and returns the command that sends exactly
+// the same request again. Names are written out in full, and so is what was read from the resource:
+// after the change, both can be something else. It is empty when the request takes no ID.
+func (r *oneRequest) retryCommand() string {
+	id := ""
 	for _, field := range []string{"request_id", "idempotency_key"} {
-		fd := fields.ByName(protoreflect.Name(field))
-		if fd == nil || fd.Kind() != protoreflect.StringKind {
+		if fd := r.field(field); fd != nil && fd.Kind() == protoreflect.StringKind {
+			id = field
+			break
+		}
+	}
+	if id == "" {
+		return ""
+	}
+	say := !r.given[id]
+	if r.text(id) == "" {
+		r.input.Set(r.field(id), protoreflect.ValueOfString(newRequestID()))
+	}
+
+	words := []string{r.cmd.CommandPath()}
+	if r.argument != "" {
+		words = append(words, shellWord(r.text(r.argument)))
+	}
+	own := map[string]bool{}
+	for _, f := range r.flags {
+		own[f.name] = true
+		field := string(f.field.Name())
+		if field == r.argument || !r.input.Has(f.field) && !r.cmd.Flags().Changed(f.name) {
 			continue
 		}
-		if r.text(field) != "" {
-			return " (its " + strings.ReplaceAll(field, "_", " ") + " is " + r.text(field) + ")"
+		if r.given[field] && !r.cmd.Flags().Changed(f.name) {
+			continue // the file has it
 		}
-		r.input.Set(fd, protoreflect.ValueOfString(newRequestID()))
-		add := " with --" + flagNameOf(fd) + " " + r.text(field)
-		// What was read from the resource is another value after the change, and so another request.
-		for i := 0; i < fields.Len(); i++ {
-			f := fields.Get(i)
-			filled := strings.HasPrefix(string(f.Name()), "expected_") || f.Name() == "etag" || f.Name() == "binding_id"
-			if filled && r.input.Has(f) && !r.given[string(f.Name())] {
-				add += fmt.Sprintf(" --%s %v", flagNameOf(f), r.input.Get(f).Interface())
-			}
+		if strings.HasPrefix(field, "expected_") && !r.given[field] {
+			say = true
 		}
-		fmt.Fprintf(r.cmd.ErrOrStderr(), "Request ID %s. To send this same request again, run the command%s.\n", r.text(field), add)
-		return add
+		words = append(words, f.words(r.input)...)
 	}
-	return ""
+	r.cmd.InheritedFlags() // makes the program's own flags known to a command that another one runs
+	r.cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Changed && !own[f.Name] {
+			words = append(words, flagWords(f)...)
+		}
+	})
+	command := strings.Join(words, " ")
+	if say {
+		fmt.Fprintf(r.cmd.ErrOrStderr(), "Request ID %s. To send this same request again:\n  %s\n", r.text(id), command)
+	}
+	return command
 }
 
 // saveSecret moves the one-time secret from the answer into the file.

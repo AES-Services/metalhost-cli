@@ -357,7 +357,7 @@ func fromList(method, key, own string, from map[string]string) func(*oneRequest)
 			return err
 		}
 		found := false
-		err = eachListed(r.cmd, r.cc, nameKind{service: r.service(), list: method, scope: "project_name"}, project, func(item protoreflect.Message) {
+		err = eachListed(r.cmd, r.cc, nameKind{service: r.service(), list: method, scope: "project_name"}, listScope{"project_name": project}, func(item protoreflect.Message) {
 			if stringSubField(item, key) == r.text(own) {
 				found = true
 				r.take(item, from)

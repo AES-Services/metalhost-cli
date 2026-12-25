@@ -6,6 +6,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// alwaysAsks marks a command that runs for another one, which has asked from the start.
+const alwaysAsks = "always-asks"
+
 // askAtTerminal is for a change that takes money or cannot be undone, in a command that was
 // released without a question. notice says what is about to happen, with the amount, and is always
 // printed on stderr. At a terminal the person is asked as well, unless --yes answered it. Without a
@@ -15,7 +18,7 @@ func askAtTerminal(cmd *cobra.Command, yes bool, notice, question string) error 
 	if notice != "" {
 		fmt.Fprintln(cmd.ErrOrStderr(), notice)
 	}
-	if yes || !stdinIsTerminal(cmd) {
+	if yes || !stdinIsTerminal(cmd) && cmd.Annotations[alwaysAsks] == "" {
 		return nil
 	}
 	return confirm(cmd, false, question)
@@ -30,6 +33,17 @@ func retryKey(cmd *cobra.Command, given, what string) string {
 	}
 	key := newRequestID()
 	fmt.Fprintf(cmd.ErrOrStderr(), "Idempotency key %s (pass --idempotency-key %s to retry this %s).\n", key, key, what)
+	return key
+}
+
+// renewalKey is the key of the renewal of a term that ends at termEnd. While a renewal has not gone
+// through, that end stays the same, so a script that repeats a failed one does not pay twice.
+func renewalKey(cmd *cobra.Command, given string, termEnd int64) string {
+	if given != "" || termEnd == 0 {
+		return retryKey(cmd, given, "renewal")
+	}
+	key := fmt.Sprintf("term-ending-%d", termEnd)
+	fmt.Fprintf(cmd.ErrOrStderr(), "Idempotency key %s (pass --idempotency-key %s to retry this renewal).\n", key, key)
 	return key
 }
 

@@ -33,7 +33,7 @@ func newIAMCommand(opts *rootOptions) *cobra.Command {
 // writeSecret prints the answer to a command that made a secret, which is shown only this once. With
 // --quiet the secret is all that is printed, so that KEY=$(metalhost … -q) holds it.
 func writeSecret(cc *commandContext, msg proto.Message, secrets ...string) error {
-	if cc.profile.Format != "name" {
+	if !cc.namesOnly() {
 		return cc.write(msg)
 	}
 	for _, secret := range secrets {

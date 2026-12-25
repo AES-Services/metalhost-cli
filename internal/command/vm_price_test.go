@@ -113,7 +113,8 @@ func TestRenewalWithoutAnAnswerCanBeRepeated(t *testing.T) {
 	got := api.run(t, "vm", "renew", "virtual-machines/1")
 	calls := api.sent("RenewVMNow")
 	key := calls[0].key
-	if got.code != exitUnavailable || !uuidKey.MatchString(key) {
+	// The key follows from the end of the term, so a script that only runs the command again is safe too.
+	if got.code != exitUnavailable || key != "term-ending-1800000000" {
 		t.Fatalf("code %d, key %q:\n%s", got.code, key, got.stderr)
 	}
 	// Go's HTTP client itself repeats a request that has a key when a used connection ends.

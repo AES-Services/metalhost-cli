@@ -502,8 +502,8 @@ func vmRenewNowCommand(opts *rootOptions) *cobra.Command {
 	var key string
 	cmd := &cobra.Command{Use: "renew NAME", Short: "Pay for the next term of a prepaid monthly VM now", Long: `Pay for the next term of a prepaid monthly VM now. The new term starts when the current one ends.
 
-Every run pays for one more term. To retry a run whose result is not known, pass the idempotency
-key it printed.`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+Every run pays for one more term, unless the one before it failed. To retry a run whose result is
+not known, pass the idempotency key it printed.`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
@@ -528,7 +528,7 @@ key it printed.`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args 
 		if err := approveTerm(cmd, ctx, yes, vm.GetBillingMode(), shape, notice, "Pay for another term?"); err != nil {
 			return err
 		}
-		key := retryKey(cmd, key, "renewal")
+		key := renewalKey(cmd, key, vm.GetCommitmentEndAtUnix())
 		renewed, err := client.RenewVMNow(cmd.Context(), backupRequest(&computev1.RenewVMNowRequest{Name: args[0]}, key))
 		if err != nil {
 			return unknownWithKey(err, "the VM was renewed", key)

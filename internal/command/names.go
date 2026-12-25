@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -131,7 +132,7 @@ func lookUpName(cmd *cobra.Command, cc *commandContext, kind nameKind, typed str
 			case name == "":
 			case lastPart(name) == typed:
 				byID = append(byID, name)
-			case hasLabel(item, typed):
+			case hasLabel(item, typed) && !revoked(item):
 				byLabel = append(byLabel, name)
 			}
 		})
@@ -146,17 +147,38 @@ func lookUpName(cmd *cobra.Command, cc *commandContext, kind nameKind, typed str
 	return byLabel, where, nil
 }
 
-// scopesOf returns what the list of a kind is limited to, and says it in words.
-func scopesOf(cmd *cobra.Command, cc *commandContext, kind nameKind) (scopes []string, where string, err error) {
-	switch kind.scope {
-	case "project_name":
-		project, err := requireProject(cc, "")
-		return []string{project}, " in " + project, err
-	case "vpc_name":
-		// A subnet is listed by its VPC, and the person has not said which.
-		return listNames(cmd, cc, nameKinds["vpc"])
+// listScope is what one list is limited to: request fields and their values.
+type listScope map[string]string
+
+// scopesOf returns the lists that have all resources of a kind, and says in words where they are.
+func scopesOf(cmd *cobra.Command, cc *commandContext, kind nameKind) (scopes []listScope, where string, err error) {
+	if kind.scope == "" {
+		return []listScope{{}}, "", nil
 	}
-	return []string{""}, "", nil
+	if kind.scope == "vpc_name" {
+		// A subnet is listed by its VPC, and the person has not said which.
+		vpcs, where, err := listNames(cmd, cc, nameKinds["vpc"])
+		for _, vpc := range vpcs {
+			scopes = append(scopes, listScope{kind.scope: vpc})
+		}
+		return scopes, where, err
+	}
+	project, err := requireProject(cc, "")
+	if err != nil {
+		return nil, "", err
+	}
+	scopes = []listScope{{kind.scope: project}}
+	if kind.list == "ListCredentials" {
+		// That list has one's own keys. The keys of a service account have a list each.
+		accounts, _, err := listNames(cmd, cc, nameKinds["service-account"])
+		if err != nil && connect.CodeOf(err) != connect.CodePermissionDenied {
+			return nil, "", err
+		}
+		for _, account := range accounts {
+			scopes = append(scopes, listScope{kind.scope: project, "service_account": account})
+		}
+	}
+	return scopes, " in " + project, nil
 }
 
 func listNames(cmd *cobra.Command, cc *commandContext, kind nameKind) (names []string, where string, err error) {
@@ -164,7 +186,7 @@ func listNames(cmd *cobra.Command, cc *commandContext, kind nameKind) (names []s
 	if err != nil {
 		return nil, "", err
 	}
-	err = eachListed(cmd, cc, kind, project, func(item protoreflect.Message) {
+	err = eachListed(cmd, cc, kind, listScope{kind.scope: project}, func(item protoreflect.Message) {
 		if name := stringSubField(item, "name"); name != "" {
 			names = append(names, name)
 		}
@@ -173,14 +195,14 @@ func listNames(cmd *cobra.Command, cc *commandContext, kind nameKind) (names []s
 }
 
 // eachListed calls fn for every resource of the kind, on all pages.
-func eachListed(cmd *cobra.Command, cc *commandContext, kind nameKind, scope string, fn func(protoreflect.Message)) error {
+func eachListed(cmd *cobra.Command, cc *commandContext, kind nameKind, scope listScope, fn func(protoreflect.Message)) error {
 	md, err := findMethod(kind.service, kind.list)
 	if err != nil {
 		return err
 	}
 	fields := map[string]string{}
-	if kind.scope != "" {
-		fields[kind.scope] = scope
+	for field, value := range scope {
+		fields[field] = value
 	}
 	for {
 		req := newRequest(md, fields)
@@ -204,12 +226,18 @@ func eachListed(cmd *cobra.Command, cc *commandContext, kind nameKind, scope str
 
 // hasLabel reports whether one of the texts by which people know a resource is exactly typed.
 func hasLabel(item protoreflect.Message, typed string) bool {
-	for _, field := range []string{"display_name", "hostname", "public_ipv4", "ipv4_address"} {
+	for _, field := range []string{"display_name", "hostname", "public_ipv4", "ipv4_address", "ip_address"} {
 		if stringSubField(item, field) == typed {
 			return true
 		}
 	}
 	return false
+}
+
+// revoked reports whether a key does not work any more. A key that replaced it can have its name.
+func revoked(item protoreflect.Message) bool {
+	fd := item.Descriptor().Fields().ByName("revoked_at_unix")
+	return fd != nil && item.Has(fd)
 }
 
 func lastPart(name string) string { return name[strings.LastIndex(name, "/")+1:] }
@@ -247,6 +275,7 @@ var namedFlags = map[string]string{
 
 // flagsOfCommands names the kind of flags whose meaning depends on the command.
 var flagsOfCommands = map[string]map[string]string{
+	"firewall create":                              {"destination": ""}, // a range of addresses
 	"vm create":                                    {"ssh-key-name": "ssh-key", "boot-disk-name": "disk"},
 	"vm from-backup":                               {"ssh-key-name": "ssh-key"},
 	"vm clone":                                     {"source": "vm"},
@@ -480,6 +509,11 @@ func argumentsOf(cmd *cobra.Command) cobra.PositionalArgs {
 
 func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]string, error) {
 	path := commandKey(cmd)
+	if strings.HasPrefix(path, "profile ") {
+		// A profile keeps its scope as it was typed. It is completed when the profile is used, with
+		// the profile's own organization and not with that of the active one.
+		return args, nil
+	}
 	var cc *commandContext
 	resolve := func(kind, typed string) (string, error) {
 		if typed = strings.TrimSpace(typed); typed == "" || strings.Contains(typed, "/") && kind != "project" {
@@ -489,6 +523,10 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 			var err error
 			if cc, err = loadCommandContext(opts); err != nil {
 				return "", err
+			}
+			// Some commands have a --project of their own, which the program's --project does not see.
+			if f := cmd.Flags().Lookup("project"); f != nil && f.Changed {
+				cc.profile.Project = cc.projectName(f.Value.String())
 			}
 		}
 		if kind == "project" {
@@ -503,8 +541,8 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 			}
 			continue
 		}
-		kind := flagsOfCommands[path][flag.name]
-		if kind == "" {
+		kind, ok := flagsOfCommands[path][flag.name]
+		if !ok {
 			kind = namedFlags[flag.name]
 		}
 		if kind == "" {

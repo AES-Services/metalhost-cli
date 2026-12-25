@@ -215,6 +215,7 @@ func TestApplyRefusesAFileItWouldNotFullyFollow(t *testing.T) {
 		"other kind":          {file: "kind: Vpc\nspec: {name: x}\n", want: "It takes Disk and SnapshotSchedule"},
 		"two kinds":           {file: "kind: Disk\nspec: {sizeGib: 1}\n", args: []string{"--kind", "backup-schedule"}, want: "--kind says backup-schedule, and the file says Disk"},
 		"two parents":         {file: "kind: Disk\nparent: projects/a\nspec: {sizeGib: 1}\n", args: []string{"--parent", "projects/b"}, want: "--parent says projects/b, and the file says projects/a"},
+		"two organizations":   {file: "sizeGib: 1\nprojectName: organizations/a/projects/x\n", args: []string{"--kind", "disk", "--parent", "organizations/b/projects/x"}, want: "the project is given twice"},
 		"two projects":        {file: "sizeGib: 1\nprojectName: projects/a\n", args: []string{"--kind", "disk", "--parent", "projects/b"}, want: "the project is given twice"},
 		"parent of another":   {file: "name: projects/p/disks/data\n", args: []string{"--kind", "disk", "--parent", "projects/b"}, want: "projects/p/disks/data is not in projects/b"},
 		"name of another":     {file: "name: projects/p/vms/data\n", args: []string{"--kind", "disk"}, want: "is not the name of a disk"},
