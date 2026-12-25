@@ -180,6 +180,7 @@ func addCustomerCommands(cmd *cobra.Command, opts *rootOptions) {
 	cmd.AddCommand(newSecurityGroupCommand(opts))
 	addOctoberSubcommands(cmd, opts)
 	cmd.AddCommand(newCompletionCommand(cmd))
+	installNameLookup(cmd, opts)
 }
 
 func loadCommandContext(opts *rootOptions) (*commandContext, error) {
@@ -218,7 +219,12 @@ func loadCommandContext(opts *rootOptions) (*commandContext, error) {
 	if opts.region != "" {
 		prof.Region = opts.region
 	}
-	return &commandContext{root: opts, config: cfg, profile: prof}, nil
+	cc := &commandContext{root: opts, config: cfg, profile: prof}
+	// The scope is taken as the tables show it, too: a bare organization, project or datacenter.
+	prof.Organization = qualifyName(prof.Organization, "organizations/")
+	prof.Region = qualifyName(prof.Region, "datacenters/")
+	prof.Project = cc.projectName(prof.Project)
+	return cc, nil
 }
 
 func (c *commandContext) sdkConfig() (metalhost.Config, error) {

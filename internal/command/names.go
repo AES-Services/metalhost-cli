@@ -1,0 +1,416 @@
+package command
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// Tables show the last part of a resource name, a hostname and a display name. The API takes only
+// whole names. The lookup in this file makes every command take what the tables show, so that a
+// name can be copied from a list into the next command.
+
+// nameKind says how a name that a person typed becomes the whole name of one kind of resource.
+type nameKind struct {
+	title string // "disk", for messages
+	see   string // the command that lists them, for messages
+
+	// prefix completes an ID by itself, for names without a project in them.
+	prefix string
+	// idOnly: nothing but the ID identifies one, so the prefix always applies and nothing is looked up.
+	idOnly bool
+
+	// service and list name the RPC that lists the kind; scope is the request field that limits it.
+	service, list, scope string
+}
+
+var nameKinds = map[string]nameKind{
+	"vm":              {title: "VM", see: "vm list", prefix: "virtual-machines/", service: "aes.compute.v1.ComputeService", list: "ListVirtualMachines", scope: "project_name"},
+	"vm-snapshot":     {title: "VM snapshot", see: "vm snapshot list", service: "aes.compute.v1.ComputeService", list: "ListVmSnapshots", scope: "project_name"},
+	"ssh-key":         {title: "SSH key", see: "vm ssh-key list", service: "aes.compute.v1.SSHKeysService", list: "ListSSHKeys", scope: "project_name"},
+	"disk":            {title: "disk", see: "disk list", service: "aes.storage.v1.StorageService", list: "ListDisks", scope: "project_name"},
+	"disk-backup":     {title: "disk backup", see: "disk backup list", service: "aes.storage.v1.StorageService", list: "ListSnapshots", scope: "project_name"},
+	"backup-schedule": {title: "backup schedule", see: "storage backup-schedule list", service: "aes.storage.v1.StorageService", list: "ListSnapshotSchedules", scope: "project_name"},
+	"file-share":      {title: "file share", see: "file-share list", service: "aes.storage.v1.StorageService", list: "ListFileShares", scope: "project_name"},
+	"network":         {title: "network", see: "network list", service: networkService, list: "ListNetworks", scope: "project_name"},
+	"vpc":             {title: "VPC", see: "vpc list", service: networkService, list: "ListVpcs", scope: "project_name"},
+	"subnet":          {title: "subnet", see: "vpc subnet list --vpc VPC", service: networkService, list: "ListVpcSubnets", scope: "vpc_name"},
+	"public-ip":       {title: "public IP", see: "public-ip list", service: networkService, list: "ListPublicIps", scope: "project_name"},
+	"load-balancer":   {title: "load balancer", see: "load-balancer list", service: networkService, list: "ListLoadBalancers", scope: "project_name"},
+	"security-group":  {title: "security group", see: "security-group list", service: networkService, list: "ListSecurityGroups", scope: "project_name"},
+	"firewall-rule":   {title: "firewall rule", see: "firewall list", service: networkService, list: "ListFirewallRules", scope: "project_name"},
+	"webhook":         {title: "webhook", see: "webhook list", service: "aes.webhooks.v1.WebhooksService", list: "ListSubscriptions", scope: "project_name"},
+	"service-account": {title: "service account", see: "automation accounts list", service: "aes.iam.v1.AutomationService", list: "ListServiceAccounts", scope: "project_name"},
+	"credential":      {title: "key", see: "automation keys list", service: "aes.iam.v1.AutomationService", list: "ListCredentials", scope: "project_name"},
+	"github-trust":    {title: "GitHub trust policy", see: "automation github list", service: "aes.iam.v1.AutomationService", list: "ListGitHubTrusts", scope: "project_name"},
+	"destination":     {title: "alert destination", see: "monitoring destinations list", service: "aes.monitoring.v1.AlertService", list: "ListAlertDestinations", scope: "project_name"},
+	"api-key":         {title: "API key", see: "iam keys list", prefix: "api-keys/", service: "aes.iam.v1.IamService", list: "ListApiKeys"},
+	"mfa-device":      {title: "MFA device", see: "iam mfa list", service: "aes.iam.v1.IamService", list: "ListMFADevices"},
+	"datacenter":      {title: "datacenter", prefix: "datacenters/", idOnly: true},
+	"organization":    {title: "organization", prefix: "organizations/", idOnly: true},
+	"operation":       {title: "operation", prefix: "operations/", idOnly: true},
+	"session":         {title: "session", prefix: "sessions/", idOnly: true},
+	"ticket":          {title: "ticket", prefix: "tickets/", idOnly: true},
+	"server":          {title: "server", prefix: serverPrefix, idOnly: true},
+	"billing-account": {title: "billing account", prefix: "billing-accounts/", idOnly: true},
+	"wallet":          {title: "wallet", prefix: "wallets/", idOnly: true},
+}
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
+// projectName completes the name of a project. The API knows a project as
+// organizations/ORG/projects/PROJECT, while tables show PROJECT. The organization is the active
+// one, or else that of the active project.
+func (c *commandContext) projectName(typed string) string {
+	typed = strings.TrimSpace(typed)
+	slug := strings.TrimPrefix(typed, "projects/")
+	if slug == "" || strings.Contains(slug, "/") {
+		return typed
+	}
+	org := qualifyName(c.profile.Organization, "organizations/")
+	if org == "" {
+		org, _, _ = strings.Cut(c.profile.Project, "/projects/")
+	}
+	if !strings.HasPrefix(org, "organizations/") {
+		return typed
+	}
+	return org + "/projects/" + slug
+}
+
+// resolveName returns the whole name of the resource that typed identifies. A whole name is
+// returned as it is. An ID, a display name, a hostname or a public address is looked up in the
+// active project or organization, and has to belong to exactly one resource there.
+func resolveName(cmd *cobra.Command, cc *commandContext, kindName, typed string) (string, error) {
+	kind, ok := nameKinds[kindName]
+	if !ok {
+		return "", fmt.Errorf("no name lookup for %q", kindName)
+	}
+	typed = strings.TrimSpace(typed)
+	if typed == "" || strings.Contains(typed, "/") {
+		return typed, nil
+	}
+	if kind.idOnly || kind.prefix != "" && uuidPattern.MatchString(typed) {
+		return kind.prefix + typed, nil
+	}
+	found, where, err := lookUpName(cmd, cc, kind, typed)
+	if err != nil {
+		return "", err
+	}
+	switch len(found) {
+	case 0:
+		return "", &exitError{code: exitNotFound, message: fmt.Sprintf("no %s %q%s. `metalhost %s` shows what there is.", kind.title, typed, where, kind.see)}
+	case 1:
+		name := found[0]
+		if lastPart(name) != typed {
+			// The person typed a name that can change. Say which resource it is, before anything is asked or done.
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s is %s\n", typed, name)
+		}
+		return name, nil
+	default:
+		return "", refuse("%d %ss are called %q%s. Use the whole name of the one you mean:\n  %s", len(found), kind.title, typed, where, strings.Join(found, "\n  "))
+	}
+}
+
+// lookUpName lists the kind and returns the whole names that typed fits. An ID wins over a
+// display name, so nobody can hide a resource by naming another one after its ID.
+func lookUpName(cmd *cobra.Command, cc *commandContext, kind nameKind, typed string) (found []string, where string, err error) {
+	scopes := []string{""}
+	switch kind.scope {
+	case "project_name":
+		project, err := requireProject(cc, "")
+		if err != nil {
+			return nil, "", err
+		}
+		scopes, where = []string{project}, " in "+project
+	case "vpc_name":
+		// A subnet is listed by its VPC, and the person has not said which.
+		vpcs, in, err := listNames(cmd, cc, nameKinds["vpc"])
+		if err != nil {
+			return nil, "", err
+		}
+		scopes, where = vpcs, in
+	}
+	var byID, byLabel []string
+	for _, scope := range scopes {
+		err := eachListed(cmd, cc, kind, scope, func(item protoreflect.Message) {
+			name := stringSubField(item, "name")
+			switch {
+			case name == "":
+			case lastPart(name) == typed:
+				byID = append(byID, name)
+			case hasLabel(item, typed):
+				byLabel = append(byLabel, name)
+			}
+		})
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if len(byID) > 0 {
+		return byID, where, nil
+	}
+	sort.Strings(byLabel)
+	return byLabel, where, nil
+}
+
+func listNames(cmd *cobra.Command, cc *commandContext, kind nameKind) (names []string, where string, err error) {
+	project, err := requireProject(cc, "")
+	if err != nil {
+		return nil, "", err
+	}
+	err = eachListed(cmd, cc, kind, project, func(item protoreflect.Message) {
+		if name := stringSubField(item, "name"); name != "" {
+			names = append(names, name)
+		}
+	})
+	return names, " in " + project, err
+}
+
+// eachListed calls fn for every resource of the kind, on all pages.
+func eachListed(cmd *cobra.Command, cc *commandContext, kind nameKind, scope string, fn func(protoreflect.Message)) error {
+	md, err := findMethod(kind.service, kind.list)
+	if err != nil {
+		return err
+	}
+	fields := map[string]string{}
+	if kind.scope != "" {
+		fields[kind.scope] = scope
+	}
+	for {
+		req := newRequest(md, fields)
+		page, err := cc.dynamicCall(cmd.Context(), md, req)
+		if err != nil {
+			return err
+		}
+		m := page.ProtoReflect()
+		if fd := primaryRepeatedField(m); fd != nil {
+			for i, list := 0, m.Get(fd).List(); i < list.Len(); i++ {
+				fn(list.Get(i).Message())
+			}
+		}
+		next := nextPageToken(page)
+		if next == "" || next == fields["page_token"] {
+			return nil
+		}
+		fields["page_token"] = next
+	}
+}
+
+// hasLabel reports whether one of the texts by which people know a resource is exactly typed.
+func hasLabel(item protoreflect.Message, typed string) bool {
+	for _, field := range []string{"display_name", "hostname", "public_ipv4", "ipv4_address"} {
+		if stringSubField(item, field) == typed {
+			return true
+		}
+	}
+	return false
+}
+
+func lastPart(name string) string { return name[strings.LastIndex(name, "/")+1:] }
+
+// namedArguments maps a command to the kind of its first argument.
+var namedArguments = map[string]string{
+	"vm get": "vm", "vm delete": "vm", "vm start": "vm", "vm stop": "vm", "vm restart": "vm",
+	"vm resize": "vm", "vm reimage": "vm", "vm console": "vm", "vm metrics": "vm",
+	"vm autorenew": "vm", "vm renew": "vm",
+	"vm snapshot get": "vm-snapshot", "vm snapshot delete": "vm-snapshot",
+	"vm ssh-key delete": "ssh-key",
+	"network delete":    "network", "firewall delete": "firewall-rule",
+	"file-share delete": "file-share", "storage file-share delete": "file-share",
+	"storage backup-schedule update": "backup-schedule", "storage backup-schedule delete": "backup-schedule",
+	"project get": "project", "project update": "project", "project delete": "project",
+	"catalog datacenter health": "datacenter",
+	"ops get":                   "operation", "ops wait": "operation",
+	"iam keys revoke": "api-key", "iam sessions revoke": "session", "iam mfa revoke": "mfa-device", "iam mfa verify": "mfa-device",
+	"support ticket get": "ticket", "support ticket reply": "ticket", "support ticket close": "ticket",
+	"webhook get": "webhook", "webhook update": "webhook", "webhook delete": "webhook", "webhook deliveries": "webhook",
+	"wallet account get": "billing-account", "wallet get": "wallet", "wallet balance": "wallet", "wallet top-up list": "wallet",
+	"wallet auto-recharge get": "wallet", "wallet auto-recharge configure": "wallet",
+	"wallet alerts get": "wallet", "wallet alerts configure": "wallet",
+}
+
+// namedFlags maps a flag to the kind it names, on every command that has it and is not in
+// flagsOfCommands.
+var namedFlags = map[string]string{
+	"vm": "vm", "vpc": "vpc", "subnet": "subnet", "network": "network", "security-group": "security-group",
+	"public-ip": "public-ip", "disk": "disk", "from-backup": "disk-backup", "snapshot": "vm-snapshot",
+	"billing-account": "billing-account", "wallet": "wallet",
+	"region": "datacenter", "datacenter": "datacenter", "org": "organization", "project": "project",
+}
+
+// flagsOfCommands names the kind of flags whose meaning depends on the command.
+var flagsOfCommands = map[string]map[string]string{
+	"vm create":                                    {"ssh-key-name": "ssh-key", "boot-disk-name": "disk"},
+	"vm from-backup":                               {"ssh-key-name": "ssh-key"},
+	"vm clone":                                     {"source": "vm"},
+	"vm quote-resize":                              {"name": "vm"},
+	"file-share get":                               {"name": "file-share"},
+	"load-balancer get":                            {"name": "load-balancer"},
+	"load-balancer update":                         {"name": "load-balancer"},
+	"load-balancer delete":                         {"name": "load-balancer"},
+	"public-ip get":                                {"name": "public-ip"},
+	"public-ip attach":                             {"name": "public-ip"},
+	"public-ip detach":                             {"name": "public-ip"},
+	"public-ip release":                            {"name": "public-ip"},
+	"security-group get":                           {"name": "security-group"},
+	"security-group update":                        {"name": "security-group"},
+	"security-group delete":                        {"name": "security-group"},
+	"vpc get":                                      {"name": "vpc"},
+	"vpc update":                                   {"name": "vpc"},
+	"vpc delete":                                   {"name": "vpc"},
+	"vpc subnet get":                               {"name": "subnet"},
+	"vpc subnet update":                            {"name": "subnet"},
+	"vpc subnet delete":                            {"name": "subnet"},
+	"webhook rotate":                               {"name": "webhook"},
+	"webhook rotate-secret":                        {"name": "webhook"},
+	"automation accounts get":                      {"name": "service-account"},
+	"automation accounts update":                   {"name": "service-account"},
+	"automation accounts state":                    {"name": "service-account"},
+	"automation accounts delete":                   {"name": "service-account"},
+	"automation keys rotate":                       {"name": "credential"},
+	"automation keys revoke":                       {"name": "credential"},
+	"automation github update":                     {"name": "github-trust"},
+	"automation github state":                      {"name": "github-trust"},
+	"automation github delete":                     {"name": "github-trust"},
+	"monitoring destinations delete":               {"name": "destination"},
+	"monitoring destinations verify":               {"name": "destination"},
+	"monitoring guest status":                      {"name": "vm"},
+	"monitoring guest enable":                      {"name": "vm"},
+	"monitoring guest set-paused":                  {"name": "vm"},
+	"monitoring guest revoke":                      {"name": "vm"},
+	"monitoring guest install-collector":           {"name": "vm"},
+	"monitoring query":                             {"name": "vm"},
+	"monitoring destinations request-verification": {"name": "destination"},
+}
+
+// kindOfVerb maps the kinds of get, describe and delete to the kinds here.
+func kindOfVerb(kind string) string {
+	if kind == "baremetal" {
+		return "server"
+	}
+	return kind
+}
+
+// commandKey is the path of a command without the program's name, as the maps above write it.
+// The disk commands exist twice, as `disk` and as `storage disk`.
+func commandKey(cmd *cobra.Command) string {
+	_, path, _ := strings.Cut(cmd.CommandPath(), " ")
+	return path
+}
+
+func argumentKind(path string) string {
+	if kind, ok := namedArguments[path]; ok {
+		return kind
+	}
+	switch path = strings.TrimPrefix(path, "storage "); path {
+	case "disk get", "disk delete", "disk resize", "disk attach", "disk detach", "disk update", "disk backup create":
+		return "disk"
+	case "disk backup get", "disk backup delete":
+		return "disk-backup"
+	}
+	return ""
+}
+
+// stringFlag is a flag that a person set on this command, with one text or several.
+type stringFlag struct {
+	name  string
+	value pflag.Value
+}
+
+// replace puts fn's answer in the place of each text of the flag.
+func (f stringFlag) replace(fn func(string) (string, error)) error {
+	if list, ok := f.value.(pflag.SliceValue); ok {
+		texts := list.GetSlice()
+		for i, text := range texts {
+			whole, err := fn(text)
+			if err != nil {
+				return fmt.Errorf("--%s: %w", f.name, err)
+			}
+			texts[i] = whole
+		}
+		return list.Replace(texts)
+	}
+	whole, err := fn(f.value.String())
+	if err != nil {
+		return fmt.Errorf("--%s: %w", f.name, err)
+	}
+	return f.value.Set(whole)
+}
+
+func setStringFlags(cmd *cobra.Command) (flags []stringFlag) {
+	cmd.LocalNonPersistentFlags().Visit(func(f *pflag.Flag) {
+		switch f.Value.Type() {
+		case "string", "stringSlice", "stringArray":
+			flags = append(flags, stringFlag{name: f.Name, value: f.Value})
+		}
+	})
+	return flags
+}
+
+// installNameLookup lets every command in the tree take names as the tables show them. It runs
+// before the command itself, so the command, its question and its messages see whole names only.
+func installNameLookup(root *cobra.Command, opts *rootOptions) {
+	var walk func(*cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, sub := range cmd.Commands() {
+			walk(sub)
+		}
+		run := cmd.RunE
+		if run == nil {
+			return
+		}
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			args, err := resolveTyped(cmd, opts, args)
+			if err != nil {
+				return err
+			}
+			return run(cmd, args)
+		}
+	}
+	walk(root)
+}
+
+func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]string, error) {
+	path := commandKey(cmd)
+	var cc *commandContext
+	resolve := func(kind, typed string) (string, error) {
+		if typed = strings.TrimSpace(typed); typed == "" || strings.Contains(typed, "/") && kind != "project" {
+			return typed, nil
+		}
+		if cc == nil {
+			var err error
+			if cc, err = loadCommandContext(opts); err != nil {
+				return "", err
+			}
+		}
+		if kind == "project" {
+			return cc.projectName(typed), nil
+		}
+		return resolveName(cmd, cc, kind, typed)
+	}
+	for _, flag := range setStringFlags(cmd) {
+		kind := flagsOfCommands[path][flag.name]
+		if kind == "" {
+			kind = namedFlags[flag.name]
+		}
+		if kind == "" {
+			continue
+		}
+		if err := flag.replace(func(typed string) (string, error) { return resolve(kind, typed) }); err != nil {
+			return nil, err
+		}
+	}
+	if kind := argumentKind(path); kind != "" && len(args) > 0 {
+		name, err := resolve(kind, args[0])
+		if err != nil {
+			return nil, err
+		}
+		args = append([]string{name}, args[1:]...)
+	}
+	return args, nil
+}
