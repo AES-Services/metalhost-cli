@@ -10,6 +10,7 @@ import (
 
 	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/monitoring/v1"
 	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
 	quotav1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/quota/v1"
 	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1"
 )
@@ -52,6 +53,8 @@ func TestTables(t *testing.T) {
 		{"an incident without transitions", &monitoringv1.GetIncidentResponse{Incident: &monitoringv1.Incident{Id: "i-1", VmDisplayName: "web"}},
 			[]string{"id: i-1", "web"}, []string{"found"}},
 		{"a change with nothing to tell", &walletv1.DetachPaymentMethodResponse{}, []string{"Done."}, []string{"empty"}},
+		{"an operation", &opsv1.Operation{Name: "operations/1", Metadata: map[string]string{"display_name_snapshot": "web", "vm_namespace": "inner"}},
+			[]string{"metadata.display_name_snapshot: web"}, []string{"inner"}},
 		{"nothing listed", &networkv1.ListVpcsResponse{}, []string{"No VPCs found."}, []string{"Done"}},
 		{"the resource before its operation", &networkv1.CreateVpcResponse{Vpc: &networkv1.Vpc{Name: "projects/p/vpcs/1", DisplayName: "web"}, OperationName: "operations/1"},
 			[]string{"name: projects/p/vpcs/1", "displayName: web", "operation: operations/1"}, []string{"vpc.name"}},

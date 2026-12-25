@@ -1719,8 +1719,8 @@ func TestReinstallThatIsNotSent(t *testing.T) {
 		{"an empty key", []string{"--ssh-key-name", " "}, 2, "--ssh-key-name was given an empty name"},
 		{"an empty script", []string{"--user-data-file", blank}, 2, "nothing was changed: the setup script"},
 		{"a file without a name", []string{"--user-data-file", ""}, 1, "no such file"},
-		{"two scripts", []string{"--user-data", "x", "--user-data-file", blank}, 1, "none of the others can be"},
-		{"a new script and none", []string{"--user-data", "x", "--remove-user-data"}, 1, "none of the others can be"},
+		{"two scripts", []string{"--user-data", "x", "--user-data-file", blank}, 2, "none of the others can be"},
+		{"a new script and none", []string{"--user-data", "x", "--remove-user-data"}, 2, "none of the others can be"},
 		{"a key of an unknown server", []string{"--ssh-key-name", "laptop"}, 5, "not found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

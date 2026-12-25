@@ -432,12 +432,18 @@ func recordKey(fd protoreflect.FieldDescriptor) string {
 	return key
 }
 
+// operationFacts are what the metadata of an operation says about the thing it works on. The rest is
+// how the service does it; JSON and YAML have it.
+var operationFacts = map[string]bool{
+	"display_name_snapshot": true, "resource_name": true, "virtual_machine_name": true,
+	"project_name": true, "datacenter_name": true, "cancellation_reason": true, "stage": true,
+}
+
 // mapPairs is one line per entry, sorted: labels.env for the label env.
 func mapPairs(key string, fd protoreflect.FieldDescriptor, entries protoreflect.Map) [][2]string {
 	var pairs [][2]string
 	entries.Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
-		// The dashboard's wording for an operation, not facts about it.
-		if fd.FullName() == "aes.ops.v1.Operation.metadata" && strings.HasPrefix(k.String(), "presentation_") {
+		if fd.FullName() == "aes.ops.v1.Operation.metadata" && !operationFacts[k.String()] {
 			return true
 		}
 		text := "{…}"
