@@ -83,8 +83,11 @@ func HandleError(w io.Writer, err error) int {
 	var connectErr *connect.Error
 	if !errors.As(err, &connectErr) {
 		fmt.Fprintf(w, "Error: %s\n", err.Error())
-		if strings.HasPrefix(err.Error(), "unknown command ") { // cobra's own answer to a word it does not know
-			return exitInvalid
+		// The answers of cobra itself to a word it does not know, and to missing or clashing flags.
+		for _, usage := range []string{"unknown command ", "required flag(s) ", "if any flags in the group "} {
+			if strings.HasPrefix(err.Error(), usage) {
+				return exitInvalid
+			}
 		}
 		return exitGeneric
 	}

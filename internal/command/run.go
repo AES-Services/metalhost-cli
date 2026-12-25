@@ -332,5 +332,8 @@ func narrowToRegion(cmd *cobra.Command, cc *commandContext, page proto.Message) 
 			kept++
 		}
 	}
+	if kept == 0 && list.Len() > 0 {
+		fmt.Fprintf(cc.root.errOut(), "There are %d, but none in %s.\n", list.Len(), cc.profile.Region)
+	}
 	list.Truncate(kept)
 }

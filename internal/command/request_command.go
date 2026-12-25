@@ -313,6 +313,9 @@ func (r *oneRequest) change(md protoreflect.MethodDescriptor, secretFile string)
 			return errors.Join(output.Write(r.cmd.OutOrStdout(), r.cc.profile.Format, answer), err)
 		}
 	}
+	if kind := nameKinds[argumentKindOf(r.cmd)]; kind.title != "" && strings.HasPrefix(string(md.Name()), "Delete") {
+		return writeDeleted(r.cmd, r.cc, kind.title, r.text("name"), answer)
+	}
 	return r.cc.write(answer)
 }
 

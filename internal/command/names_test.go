@@ -156,7 +156,9 @@ func TestRegionNarrowsAList(t *testing.T) {
 			t.Errorf("%v --limit: %q, %d calls", list, got, len(api.calls))
 		}
 	}
-	api := newFakeAPI(t, map[string][]string{"ListBareMetalSkus": {`{}`}})
+	api := newFakeAPI(t, map[string][]string{"ListDisks": pages})
+	requireText(t, "stderr", api.run(t, "disk", "list", "--region", "nowhere").stderr, "There are 2, but none in datacenters/nowhere")
+	api = newFakeAPI(t, map[string][]string{"ListBareMetalSkus": {`{}`}})
 	if got := runCLI(t, "", "--endpoint", api.url, "baremetal", "catalog", "list", "--region", "d"); got.code != 0 {
 		t.Fatal(got.stderr)
 	}
@@ -185,4 +187,12 @@ func TestCompletionOfNames(t *testing.T) {
 func TestVersionAsJSON(t *testing.T) {
 	got := runCLI(t, "", "version", "-o", "json")
 	requireText(t, "stdout", got.stdout, `"version": `, `"commit": `)
+}
+
+func TestWrongUsageExits2(t *testing.T) {
+	for _, args := range [][]string{{"vmm"}, {"vm", "stopp"}, {"vm", "list", "x"}, {"vm", "list", "--al"}, {"vm", "list", "--limit", "x"}, {"vm", "resize", "virtual-machines/1", "--vcpus"}} {
+		if got := runCLI(t, "", args...); got.code != exitInvalid || got.stdout != "" {
+			t.Errorf("%v: code %d, stdout %q", args, got.code, got.stdout)
+		}
+	}
 }

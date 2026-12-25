@@ -43,11 +43,18 @@ func renderTable(w io.Writer, value any) error {
 	m, operation := unwrapResource(msg.ProtoReflect())
 	color := colorEnabled(w)
 	if operation != "" {
-		// Last, after whatever the resource prints: it is what --wait and "ops get" take.
+		// Last, after whatever the resource prints: it is what "ops wait" and "ops get" take.
+		last := [2]string{"operation", operation}
+		if len(populatedRepeatedMessageFields(m)) == 0 {
+			return printPairs(w, append(flatten(m, ""), last), color)
+		}
 		if err := renderMessage(w, m, color); err != nil {
 			return err
 		}
-		return printPairs(w, [][2]string{{"operation", operation}}, color)
+		if _, err := fmt.Fprintln(w); err != nil {
+			return err
+		}
+		return printPairs(w, [][2]string{last}, color)
 	}
 	return renderMessage(w, m, color)
 }

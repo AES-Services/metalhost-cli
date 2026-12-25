@@ -425,6 +425,9 @@ func installNameLookup(root *cobra.Command, opts *rootOptions) {
 		}
 	}
 	walk(root)
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return refuse("%v\n`%s --help` lists the flags.", err, cmd.CommandPath())
+	})
 }
 
 // refuseUnknownSubcommand makes a group fail on a word that is none of its commands. Without it,
