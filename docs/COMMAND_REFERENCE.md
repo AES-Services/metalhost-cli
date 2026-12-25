@@ -69,7 +69,7 @@ vpc  public-ip  load-balancer  security-group
 ## Bare-metal servers
 
 - Buy: `baremetal catalog list|get|parts`, `preview`, `order`, `orders list|get|cancel|cancel-server|pay`, `quotes list|get`, `saved-prices list|get|delete`.
-  - `order --os-image` takes the image ID of an operating system, such as `debian-12`; the default is `ubuntu-26-04`. The order page of the web app shows the systems on offer. An order needs `--ssh-key-name` or `--user-data-file`.
+  - `order --os-image` takes the image ID of an operating system, such as `debian-12`; the default is `ubuntu-26-04`. `vm image list` shows the images, and the order page of the web app the systems on offer. An order needs `--ssh-key-name` or `--user-data-file`.
   - `orders cancel-server ORDER SERVER` cancels one server of a confirmed order because it is late.
   - Quotes are accepted in the web app. `quotes get` says where, or what stops it now, such as a server that is sold out.
 - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. `end` and `keep` show what follows and ask first.

@@ -15,8 +15,8 @@ func TestHelpSaysWhatTheServerDoes(t *testing.T) {
 	}{
 		{"vm resize", "cpu-class", []string{"has now"}, []string{"new CPU class"}},
 		{"vm create", "user-data", []string{"is added to it when it has a password or an SSH key", "MIME multipart"}, []string{"owns user creation"}},
-		{"baremetal order", "os-image", []string{"order page of the web app"}, []string{"ubuntu-24-04", "ubuntu-22-04"}},
-		{"baremetal reinstall", "os-image", []string{"reinstall page of the web app"}, []string{"ubuntu-24-04", "ubuntu-22-04"}},
+		{"baremetal order", "os-image", []string{"metalhost vm image list", "order page of the web app"}, []string{"ubuntu-24-04", "ubuntu-22-04"}},
+		{"baremetal reinstall", "os-image", []string{"metalhost vm image list", "reinstall page of the web app"}, []string{"ubuntu-24-04", "ubuntu-22-04"}},
 	} {
 		cmd := findCommand(NewRootCommand(), strings.Fields(tc.path)...)
 		if cmd == nil {
