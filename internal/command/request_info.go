@@ -1,6 +1,7 @@
 package command
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -135,7 +136,7 @@ var requestInfos = map[string]requestInfo{
 	"ListVMUtilization":         {short: "Show how busy the VMs of a project are"},
 	"GetFileShare":              {short: "Show a file share"},
 	"RequestQuotaIncrease": {short: "Ask for a higher quota", argument: "quota_key", required: []string{"to_value"}, help: map[string]string{"quota": `which quota, as "metalhost quota list" shows it`},
-		example: `  metalhost quota request compute.vcpus --to 64 --reason "load test in January"`},
+		example: `  metalhost quota request compute.vm.vcpus --to 64 --reason "load test in January"`},
 	"ListMyQuotaRequests": {short: "List your quota requests and what became of them"},
 	"ListProjectMembers":  {short: "List who can use a project"},
 	"SetProjectMember": {short: "Give somebody a role in a project", argument: "principal", required: []string{"role"}, help: map[string]string{"role": "owner, editor or viewer"},
@@ -197,7 +198,7 @@ var requestInfos = map[string]requestInfo{
 	"ListVMMonitoring":      {short: "List the VMs of a project and whether metrics arrive"},
 	"QueryVMMonitoring": {short: "Show the measurements of a VM", required: []string{"metric_ids"}, prepare: lastHour,
 		help:    map[string]string{"metric": `metric ID (up to 8, repeatable); "metalhost monitoring catalog" lists them`, "from": "start: a date, or 2027-01-31T12:00:00Z (default: an hour before the end)", "to": "end (default: now)"},
-		example: `  metalhost monitoring query web-1 --metric cpu.usage --metric memory.usage`},
+		example: `  metalhost monitoring query web-1 --metric cpu_utilization_pct --metric memory_used_bytes`},
 	"GetEnhancedMonitoring": {short: "Show whether monitoring inside a VM is set up"},
 	"EnableEnhancedMonitoring": {short: "Allow monitoring inside a VM", long: "This never stops or starts the VM. When the status says that a restart is required, stop the VM first, run this with --confirm-device-attachment, and start it again.",
 		help: map[string]string{"confirm-device-attachment": "yes, add the monitoring device to the stopped VM"}},
@@ -209,8 +210,8 @@ var requestInfos = map[string]requestInfo{
 	"InstallGuestCollector": {short: "Install the monitoring collector inside a VM", prepare: installation,
 		help: map[string]string{"confirm-installation": "yes, install the collector with administrator rights in the VM"}},
 	"ListAlertRules": {short: "List the alert rules of a project"},
-	"SaveAlertRule": {short: "Create an alert rule, or replace one", long: "For a new rule choose an ID (a UUID) and leave expectedVersion out. For an existing one take the rule from `monitoring rules list -o json`, with its version as expectedVersion.",
-		argument: "id", optionalArgument: true},
+	"SaveAlertRule": {short: "Create an alert rule, or replace one", long: "Without an ID this creates a new rule. To replace one, take it from `monitoring rules list -o json`, change it, and give its version as expectedVersion.",
+		argument: "id", optionalArgument: true, prepare: newRuleID},
 	"DeleteAlertRule": {short: "Delete an alert rule", argument: "id", prepare: fromList("ListAlertRules", "id", "id", map[string]string{"expected_version": "version"}),
 		ask: deletes("alert rule", "")},
 	"PreviewAlertRule":   {short: "Show what an alert rule would have done"},
@@ -222,7 +223,8 @@ var requestInfos = map[string]requestInfo{
 		help: map[string]string{"action": "ACKNOWLEDGE, SNOOZE or UNSNOOZE", "duration-seconds": "for SNOOZE: 900, 3600, 14400 or 86400"}},
 	"ListAlertDestinations":          {short: "List where alerts of a project are sent"},
 	"ListAlertDestinationCandidates": {short: "List the people and webhooks that alerts could be sent to", required: []string{"kind"}, help: map[string]string{"kind": "EMAIL or WEBHOOK"}},
-	"SaveAlertDestination":           {short: "Add a place where alerts are sent, or change one", long: "kind is EMAIL, WEBHOOK, SLACK, DISCORD or TEAMS. The last three need webhookUrl, which is stored encrypted and never shown again."},
+	"SaveAlertDestination": {short: "Add a place where alerts are sent, or change one", long: "kind is EMAIL, WEBHOOK, SLACK, DISCORD or TEAMS. The last three need webhookUrl, which is stored encrypted and never shown again. Without a name in the destination, a new one is made. To change one, give its name, and its version as expectedVersion.",
+		prepare: newDestinationName},
 	"DeleteAlertDestination": {short: "Stop sending alerts to a destination", prepare: fromList("ListAlertDestinations", "name", "name", map[string]string{"expected_version": "version"}),
 		ask: deletes("alert destination", "")},
 	"RequestDestinationVerification": {short: "Send a new code to an email destination"},
@@ -368,6 +370,40 @@ func fromList(method, key, own string, from map[string]string) func(*oneRequest)
 		}
 		return err
 	}
+}
+
+// idOf is a UUID that follows from the ID of the request, so that the same request sent again names
+// the same new resource.
+func (r *oneRequest) idOf(what string) string {
+	if r.text("request_id") == "" {
+		r.setText("request_id", newRequestID())
+	}
+	sum := sha256.Sum256([]byte(what + r.text("request_id")))
+	sum[6], sum[8] = sum[6]&0x0f|0x80, sum[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
+func newRuleID(r *oneRequest) error {
+	id := strings.ToLower(r.text("id")) // the API takes no capitals, which some programs make
+	if id == "" {
+		id = r.idOf("rule")
+	}
+	r.input.Set(r.field("id"), protoreflect.ValueOfString(id))
+	return nil
+}
+
+func newDestinationName(r *oneRequest) error {
+	fd := r.field("destination")
+	if !r.input.Has(fd) {
+		return refuse("say where the alerts go, in the request: metalhost monitoring destinations save --file FILE")
+	}
+	destination := r.input.Mutable(fd).Message()
+	for field, value := range map[string]string{"name": "alert-destinations/" + r.idOf("destination"), "project_name": r.cc.profile.Project} {
+		if own := destination.Descriptor().Fields().ByName(protoreflect.Name(field)); !destination.Has(own) {
+			destination.Set(own, protoreflect.ValueOfString(value))
+		}
+	}
+	return nil
 }
 
 func generationOfDatacenter(r *oneRequest) error {

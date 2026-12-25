@@ -2,7 +2,6 @@ package command
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -90,7 +89,7 @@ func runInit(cmd *cobra.Command, opts *rootOptions, nonInteractive, force bool) 
 	existing := cfg.Profiles[profileName]
 	if existing != nil && !force {
 		if nonInteractive {
-			return fmt.Errorf("profile %q already exists; pass --force to overwrite", profileName)
+			return refuse("profile %q already exists; pass --force to overwrite", profileName)
 		}
 		answer := strings.ToLower(strings.TrimSpace(prompter.readLine(
 			fmt.Sprintf("Profile %q already exists. Overwrite? [y/N]: ", profileName))))
@@ -116,7 +115,7 @@ func runInit(cmd *cobra.Command, opts *rootOptions, nonInteractive, force bool) 
 	fmt.Fprintln(stderr)
 
 	if nonInteractive {
-		return errors.New("--non-interactive requires METALHOST_API_KEY + METALHOST_ENDPOINT; use `metalhost auth login --api-key` for scripted setup")
+		return refuse("--non-interactive requires METALHOST_API_KEY + METALHOST_ENDPOINT; use `metalhost auth login --api-key` for scripted setup")
 	}
 
 	method := strings.TrimSpace(prompter.readLine("Pick [1-4]: "))
@@ -137,7 +136,7 @@ func runInit(cmd *cobra.Command, opts *rootOptions, nonInteractive, force bool) 
 		fmt.Fprintf(stderr, "\n%s\n", makeAPIKey(endpoint))
 		result, err = authViaAPIKey(ctx, prompter, endpoint, opts.userAgentString())
 	default:
-		return fmt.Errorf("unknown choice %q (expected 1-4)", method)
+		return refuse("unknown choice %q (expected 1-4)", method)
 	}
 	if err != nil {
 		return err
@@ -205,7 +204,7 @@ func authViaAPIKey(ctx context.Context, p *promptReader, endpoint, userAgent str
 	}
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
-		return nil, errors.New("API key is required")
+		return nil, refuse("API key is required")
 	}
 	return identify(ctx, endpoint, apiKey, userAgent)
 }

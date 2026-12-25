@@ -1,82 +1,124 @@
 # Command reference
 
-This is a compact map of the Cobra command tree. Run `metalhost COMMAND --help` for the authoritative flags and examples for a specific command.
+What each command group does. `metalhost COMMAND --help` has all flags of a command, with examples.
 
-## Setup and identity
+Commands take a resource by its ID, its display name, a VM's hostname, or its whole name; see [Names](../README.md#names).
 
-- `init`: interactive endpoint, authentication, project, and datacenter setup (`--force`, `--non-interactive`).
-- `profile`: `list`, `create`, `use`, `set`, and `delete`.
-- `auth`: `signup` (opens the web app's sign-up page), `verify`, `login`, `whoami`, `link`, and `mfa-submit`.
-- `iam`: API `keys`, organization `members`, `sessions`, `mfa`, `invites`, `user`, `password`, `notifications`, and `import-github-ssh-keys`.
+## Set up and sign in
 
-## Unified verbs
+- `init`: sign in and choose the defaults, step by step. `--force` replaces a profile without asking.
+- `profile`: `list`, `create`, `use`, `set`, `delete`. `set NAME --project ""` clears a value.
+- `auth`:
+  - `login --email ADDRESS` or `login --api-key` (with the key in `METALHOST_API_KEY`), and `whoami`.
+  - `signup` opens the sign-up page of the web app. `verify` confirms the email address of a new account.
+  - `mfa-submit` finishes a login that asked for a second factor.
+  - `github` runs a command in GitHub Actions without a stored key; see [Automation](AUTOMATION.md#github-actions-without-a-stored-key).
+  - `login --oidc` and `link` need a browser sign-in that does not work from the CLI yet.
+- `iam`: your `keys`, `sessions`, `mfa`, `password`, `user` and `notifications`, the organization's `members` and `invites`, and `import-github-ssh-keys`. `sessions logout` signs out and revokes the key in use.
+- `automation`: `keys` with few permissions, service `accounts`, `github` connections, and `capabilities`, the list of permissions.
 
-- `get KIND [NAME]`: list a registered kind or fetch one; list mode supports `--page-size`, `--page-token`, `--limit`, and `--all`.
-- `describe KIND NAME`: fetch and render one resource.
-- `delete KIND NAME`: delete when that kind has a Delete RPC; `--yes` skips confirmation.
-- `apply -f FILE`: create or update from YAML/JSON; `-f -` reads stdin, and bare resource documents use `--kind` plus optional `--parent`.
+## The same for every kind
 
-Canonical unified kinds are:
+- `get KIND [NAME]`: list the resources of a kind, or show one.
+- `describe KIND NAME`: show one.
+- `delete KIND NAME`: do what the delete command of that kind does. `--yes` skips the question.
+- `apply -f FILE`: create or change a disk or a backup schedule from YAML or JSON. `-f -` reads standard input.
 
-```text
-vm ssh-key disk file-share network baremetal webhook project
-vpc public-ip load-balancer security-group
+```sh
+metalhost get vm
+metalhost get disk data -o yaml
+metalhost describe network app
+metalhost delete webhook builds --yes
 ```
 
-Not every verb is available for every kind. For example, `network` is list-only in the unified registry (delete one with `metalhost network delete`), `baremetal` has no unified delete, and the four networking kinds on the second line support `get`/`describe` only: their deletes need a request ID and expected version, so use their own command groups. Service-specific trees expose additional actions.
+The kinds:
 
-## Service command groups
+```text
+vm  ssh-key  disk  file-share  network  baremetal  webhook  project
+vpc  public-ip  load-balancer  security-group
+```
 
-- `catalog`: `capacity`, `datacenter`, and `pricing`.
-- `health`: API health checks.
-- `project`, `org`: project and organization lifecycle/activity. `project delete` works only on an empty project, and `org delete` only on an organization without projects.
-- `ops` (`operations`): `list`, `get`, and `wait`.
-- `vm`: virtual-machine lifecycle and VM-specific actions.
-  - `vm resize` changes the vCPUs and RAM. A VM keeps its CPU class; to change that, back it up and restore the backup with `vm from-backup --cpu-class`.
+`delete public-ip` releases the address. `baremetal` has no `delete`: end the contract of a server, or release a server without one.
+
+## VMs and storage
+
+- `vm`: `create`, `list`, `get`, `start`, `stop`, `restart`, `resize`, `clone`, `reimage`, `renew`, `autorenew`, `delete`, `metrics`, `console`.
+  - `vm list --deleted` shows deleted VMs. `vm image list` shows the images for `--image`.
+  - `vm create` needs an SSH key or a password. `--password-stdin` keeps the password out of your shell history.
   - `vm apply -f FILE` creates a VM from a manifest. A VM that is paid for in advance is bought once for each `metadata.name` in a project; see [Scripting](SCRIPTING.md#create-a-vm-from-a-manifest).
-- `storage`: nested disk and file-share commands.
-- `disk`: top-level disk shortcut and disk actions.
-- `file-share`: top-level file-share shortcut.
-- `vpc`: VPCs (`list`, `get`, `create`, `update`, `delete`, `detach-datacenter`) and `vpc subnet` (`list`, `get`, `create`, `update`, `delete`, `attach`).
-- `network`: networks VMs join. `network create --subnet` publishes a VPC subnet in a datacenter. `network delete NAME` takes the VPC out of that datacenter, waits for that, and deletes the subnet and the VPC when nothing else uses them. If it stops halfway, it prints the command that goes on.
-- `public-ip`: `list`, `get`, `reserve`, `attach`, `detach`, `release`.
-- `load-balancer`: `list`, `get`, `create`, `update`, `delete`.
-- `security-group`: `list`, `get`, `create`, `update`, `delete`, `add-vm`, `remove-vm`.
-- `vm network`: `interfaces` (addresses, MAC and state; `-o json` has the rest), `internet-policy get|set`, `alias add|remove`, `public-ipv4 get|add|remove|update`, `set-default-public-ip`.
-- `firewall`: firewall rules, including deny rules, priorities and port forwarding (`--forward-public-ip`, `--port PUBLIC:VM/tcp`).
-- `baremetal`: servers you order from the catalog.
-  - Buying: `catalog list|get|parts`, `preview`, `order`, `orders list|get|cancel|pay`, `quotes list|get`, `saved-prices list|get|delete`. Quotes are accepted in the web app; `quotes get` says where, or what stops it now, such as a server that is sold out.
-  - `order --os-image` takes the image id of an operating system, such as `debian-12` for Debian 12; the default is `ubuntu-26-04`. The order page of the web app shows the systems on offer. An order needs `--ssh-key-name` or `--user-data-file`.
-  - Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. `end` and `keep` show what follows and ask first. For servers without a contract: `autorenew-off`, `renew`, `release`.
-  - Operating: `list`, `get`, `power`, `reinstall`, `console`, and `inventory` (the published fleet).
-  - `power --action off` cuts the power at once and does not ask first. For a clean shutdown, sign in to the server and use its operating system, for example `sudo poweroff`.
-  - `reinstall` keeps what you leave out, and a stored setup script runs again. Give another one with `--user-data TEXT` or `--user-data-file FILE`, or delete it with `--remove-user-data`.
-  - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog. `iso delete` asks first; a script needs `--yes`.
-  - `offers`, `quote` and `order --host` leased one named host. They are no longer available and exit with status 2.
-- `wallet`: accounts, wallets, top-ups, payments, invoices, and usage.
-- `quota`: current project quotas, `request` an increase, and list your `requests`.
-- `audit`: event search.
-- `webhook`: subscriptions and delivery attempts.
-- `support`: customer support operations.
+  - `vm resize` changes the vCPUs and RAM; a running VM restarts. A VM keeps its CPU class; to change that, back it up and restore the backup with `vm from-backup --cpu-class`. `vm quote-resize` shows the price first.
+  - `vm autorenew NAME --enabled=true` or `--enabled=false` sets whether a monthly VM renews by itself.
+  - `vm delete` keeps the disks, which are still billed, unless you add `--delete-disks`.
+  - `vm console` prints an address for a WebSocket client. It does not open the console.
+  - `vm backup` and `vm from-backup`: see [Backups](BACKUPS.md). `vm ssh-key`: the SSH keys of the project.
+- `disk`: `create`, `list`, `get`, `attach`, `detach`, `resize`, `quote-resize`, `update`, `delete`, and `backup`. A disk can only grow.
+- `file-share`: NFS shares: `create`, `list`, `get`, `delete`.
+- `storage`: `backup-schedule` for automatic backups, and the `disk` and `file-share` commands again.
+- `catalog`: `capacity` (CPU classes, GPUs and what is free), `pricing quote` (what a VM costs, `--gpu-model` and `--gpu-count` included), and `datacenter`.
 
-## Utility commands
+## Networking
 
-- `completion bash|zsh|fish|powershell`: emit a completion script.
-- `version`: print version, commit, and build date.
+- `vpc`: private networks: `create`, `list`, `get`, `update`, `delete`, `detach-datacenter`, and `vpc subnet` (`create`, `list`, `get`, `update`, `attach`, `delete`).
+- `network`: what VMs join. `network create --subnet` makes a subnet available in a datacenter. `network delete NAME` takes the VPC out of that datacenter, waits for that, and deletes the subnet and the VPC when nothing else uses them. If it stops halfway, it prints the command that goes on.
+- `public-ip`: `reserve`, `attach`, `detach`, `release`, `list`, `get`. A reserved address is billed until you release it.
+- `load-balancer`: `create`, `list`, `get`, `update`, `delete`.
+- `security-group`: `create`, `list`, `get`, `update`, `delete`, `add-vm`, `remove-vm`.
+- `vm network`: one VM: `interfaces`, `internet-policy get|set`, `alias add|remove`, `public-ipv4 get|add|remove|update`, `set-default-public-ip`.
+- `firewall`: `create`, `list`, `delete`. Rules can allow or deny, have priorities, and forward ports (`--forward-public-ip`, `--port PUBLIC:VM/tcp`). `--port icmp` is ping. Without `--source` an inbound rule is open to the whole internet.
 
-## Global flags
+## Bare-metal servers
+
+- Buy: `baremetal catalog list|get|parts`, `preview`, `order`, `orders list|get|cancel|cancel-server|pay`, `quotes list|get`, `saved-prices list|get|delete`.
+  - `order --os-image` takes the image ID of an operating system, such as `debian-12`; the default is `ubuntu-26-04`. The order page of the web app shows the systems on offer. An order needs `--ssh-key-name` or `--user-data-file`.
+  - `orders cancel-server ORDER SERVER` cancels one server of a confirmed order because it is late.
+  - Quotes are accepted in the web app. `quotes get` says where, or what stops it now, such as a server that is sold out.
+- Contracts: `handover get|accept|report`, `contract list|get|schedule|end|keep`, `invoices list|get|pdf`. `end` and `keep` show what follows and ask first.
+- Servers without a contract: `renew` pays for a whole term at once, `autorenew-off`, `release`.
+- Operate: `list`, `get`, `power`, `reinstall`, `console`, and `inventory`, the published fleet.
+  - `power --action off` cuts the power at once and does not ask. For a clean shutdown, sign in to the server and run `sudo poweroff`.
+  - `reinstall` keeps the settings you leave out, and a stored setup script runs again. Give another one with `--user-data TEXT` or `--user-data-file FILE`, or delete it with `--remove-user-data`.
+  - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog.
+- `offers`, `quote` and `order --host` leased one named host. They are no longer available and exit with status 2.
+
+## Monitoring and webhooks
+
+See [Metrics, alerts and webhooks](OBSERVABILITY.md).
+
+- `monitoring`: `vms`, `catalog`, `query`, `promql`, `config`, and alerts: `rules`, `destinations`, `incidents`. `guest`: metrics from inside a VM.
+- `webhook`: `create`, `create-from-file`, `list`, `get`, `update`, `deliveries`, `rotate`, `delete`.
+
+## Account and money
+
+- `wallet`: `balance`, `top-up` from a saved card or with crypto, `auto-recharge` (automatic top-up), `alerts`, `forecast`, `spend-by-project`, `invoice`, `usage`, `rates`, `payment-method`, `promotion`, `redeem-promo`, and the billing `account`.
+  - The wallet is `wallets/ORGANIZATION-usd`. `balance`, `forecast`, `invoice list` and `payment-method list` find it, or its billing account, themselves.
+  - `auto-recharge configure` and `alerts configure` change only what you name.
+- `quota`: `list` the quotas of a project and what is used, `request` an increase, and list your `requests`.
+- `org`, `project`: `create`, `list`, `get`, `update`, `delete`, and `project members` for who can use a project. `project delete` works only on an empty project, and `org delete` only on an organization without projects. `org activity` shows what happened.
+- `audit search`: who did what, and when.
+- `support ticket`: `create`, `list`, `get`, `reply`, `close`.
+
+## Other
+
+- `ops`: `list`, `get` and `wait` for work that goes on in the background.
+- `health`: whether the API answers.
+- `completion bash|zsh|fish|powershell`: print a completion script.
+- `version`: version, commit and build date; `-o json` for scripts.
+
+## Flags of every command
 
 ```text
---config PATH             alternate config file
---profile NAME            profile for this invocation
---endpoint URL            API endpoint
--o, --format FORMAT       table, json, or yaml
--q, --quiet               resource names only
---project NAME            project scope
---org NAME                organization scope
---region NAME             datacenter scope
---wait                    poll an operation-bearing response
---wait-timeout DURATION   global wait limit; default 10m, 0 means unlimited
+--config PATH             another configuration file
+--profile NAME            profile for this command
+--endpoint URL            API address
+-o, --format FORMAT       table, json or yaml
+-q, --quiet               print only names; a command that makes a secret prints only the secret
+--project NAME            project
+--org NAME                organization
+--region NAME             datacenter of what you create; on a list, show only that datacenter
+--wait                    wait until the work is done; fail when it failed
+--wait-timeout DURATION   how long to wait (default 10m; 0 is no limit)
 ```
 
-Pagination flags recur on list commands. Destructive service commands generally use `--yes`; consult the leaf command's help rather than assuming it is present.
+Lists show one page. `--all` shows everything, and `--limit N` at most that many.
+
+Commands that delete something or take money ask first, and `--yes` skips the question. A few of them asked nothing in earlier versions; without a terminal those go on as before. See [Questions](SCRIPTING.md#questions).

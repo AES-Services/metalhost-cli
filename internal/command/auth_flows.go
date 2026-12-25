@@ -55,7 +55,7 @@ func newMFASubmitCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(challenge) == "" {
-				return errors.New("--challenge is required")
+				return refuse("--challenge is required")
 			}
 			client := iamClientForEndpoint(endpoint, opts.userAgentString())
 			if strings.TrimSpace(totp) == "" && strings.TrimSpace(recovery) == "" {
@@ -168,7 +168,7 @@ func newVerifyEmailCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(token) == "" {
-				return errors.New("--token is required")
+				return refuse("--token is required")
 			}
 			client := iamClientForEndpoint(endpoint, opts.userAgentString())
 			resp, err := client.VerifyEmail(cmd.Context(), connect.NewRequest(&iamv1.VerifyEmailRequest{Token: token}))
@@ -203,14 +203,14 @@ func passwordLogin(cmd *cobra.Command, opts *rootOptions, email string) error {
 func signInWithPassword(pr *promptReader, client iamv1connect.IamServiceClient, email string) (principal, secret string, err error) {
 	email = strings.TrimSpace(strings.ToLower(pr.promptIfEmpty(email, "Email: ")))
 	if email == "" {
-		return "", "", errors.New("email is required")
+		return "", "", refuse("email is required")
 	}
 	password, err := pr.readPassword("Password (input hidden): ")
 	if err != nil {
 		return "", "", fmt.Errorf("read password: %w", err)
 	}
 	if password == "" {
-		return "", "", errors.New("password is required")
+		return "", "", refuse("password is required")
 	}
 	resp, err := client.Login(pr.w.Context(), connect.NewRequest(&iamv1.LoginRequest{Email: email, Password: password}))
 	if err != nil {
@@ -341,11 +341,11 @@ func newLinkOidcCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(ctx.profile.APIKey) == "" {
-				return errors.New("must be logged in (set METALHOST_API_KEY or run `metalhost auth login`)")
+				return refuse("must be logged in (set METALHOST_API_KEY or run `metalhost auth login`)")
 			}
 			providerSlug = strings.TrimSpace(providerSlug)
 			if providerSlug == "" {
-				return errors.New("--oidc google|github is required")
+				return refuse("--oidc google|github is required")
 			}
 			providerName := "oidc-providers/" + providerSlug
 			client, err := ctx.iamClient()

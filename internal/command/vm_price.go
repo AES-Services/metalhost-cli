@@ -132,7 +132,7 @@ func renewalShape(ctx context.Context, cc *commandContext, vm *computev1.Virtual
 // say which size its VM had, so the price needs the size from the flags.
 func restoreShape(ctx context.Context, client computev1connect.ComputeServiceClient, req *computev1.CreateVirtualMachineFromBackupRequest) (*catalogv1.QuoteVirtualMachineRequest, error) {
 	if req.GetVcpus() <= 0 || req.GetRamGib() <= 0 || req.GetCpuClass() == "" {
-		return nil, errors.New("give the size of the new VM with --vcpus, --ram-gib and --cpu-class to see it")
+		return nil, refuse("give the size of the new VM with --vcpus, --ram-gib and --cpu-class to see it")
 	}
 	resp, err := client.GetVmSnapshot(ctx, connect.NewRequest(&computev1.GetVmSnapshotRequest{Name: req.GetVmSnapshotName()}))
 	if err != nil {

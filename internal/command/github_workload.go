@@ -26,7 +26,7 @@ func newGitHubWorkloadCommand(opts *rootOptions) *cobra.Command {
 			return errors.New("this command requires GitHub Actions with id-token: write; saved API keys are not a fallback")
 		}
 		if trust == "" || audience == "" {
-			return errors.New("--trust and --audience from the approved GitHub connection are required")
+			return refuse("--trust and --audience from the approved GitHub connection are required")
 		}
 		endpoint := strings.TrimSpace(opts.endpoint)
 		if endpoint == "" {
@@ -37,7 +37,7 @@ func newGitHubWorkloadCommand(opts *rootOptions) *cobra.Command {
 		}
 		parsed, err := url.Parse(endpoint)
 		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return errors.New("workload exchange requires an explicit HTTPS API origin without credentials or query parameters")
+			return refuse("workload exchange requires an explicit HTTPS API origin without credentials or query parameters")
 		}
 		client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		proof, err := requestGitHubProof(cmd.Context(), client, os.Getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN"), audience)

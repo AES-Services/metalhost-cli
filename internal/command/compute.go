@@ -122,7 +122,7 @@ To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password
 			return err
 		}
 		if vcpus <= 0 || ramGib <= 0 || cpuClass == "" {
-			return fmt.Errorf("--vcpus, --ram-gib, and --cpu-class are required (`metalhost catalog capacity` lists the CPU classes)")
+			return refuse("--vcpus, --ram-gib, and --cpu-class are required (`metalhost catalog capacity` lists the CPU classes)")
 		}
 
 		// Boot source: exactly one of --image (catalog id) / --boot-url (raw URL) / --boot-disk-name
@@ -139,23 +139,23 @@ To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password
 			boot.DiskName, bootSources = bootDiskName, bootSources+1
 		}
 		if bootSources > 1 {
-			return fmt.Errorf("specify at most one of --image, --boot-url, or --boot-disk-name")
+			return refuse("specify at most one of --image, --boot-url, or --boot-disk-name")
 		}
 		if bootSources == 0 {
 			return errNoBootSource("--image (see `metalhost vm image list`), --boot-url or --boot-disk-name")
 		}
 		if (image != "" || bootURL != "") && diskSize < 1 {
-			return fmt.Errorf("--disk-size-gib must be at least 1 when using --image/--boot-url")
+			return refuse("--disk-size-gib must be at least 1 when using --image/--boot-url")
 		}
 
 		if privateOnly && (assignPubIPv4 || publicIPName != "") {
-			return fmt.Errorf("--private-only cannot be combined with --assign-public-ipv4 or --public-ip")
+			return refuse("--private-only cannot be combined with --assign-public-ipv4 or --public-ip")
 		}
 		if assignPubIPv4 && publicIPName != "" {
-			return fmt.Errorf("use either --assign-public-ipv4 (new address) or --public-ip (reserved address), not both")
+			return refuse("use either --assign-public-ipv4 (new address) or --public-ip (reserved address), not both")
 		}
 		if publicIPName != "" && publicIPGeneration <= 0 {
-			return fmt.Errorf("--public-ip-generation is required with --public-ip (see `metalhost public-ip get`)")
+			return refuse("--public-ip-generation is required with --public-ip (see `metalhost public-ip get`)")
 		}
 
 		if passwordStdin {
@@ -289,7 +289,7 @@ a new VM:
 			return err
 		}
 		if vcpus <= 0 || ramGib <= 0 || cpuClass == "" {
-			return fmt.Errorf("--vcpus, --ram-gib, and --cpu-class are required")
+			return refuse("--vcpus, --ram-gib, and --cpu-class are required")
 		}
 		client, err := ctx.computeClient()
 		if err != nil {
@@ -818,6 +818,6 @@ func parseBillingMode(raw string) (computev1.BillingMode, error) {
 	case "MONTHLY_12", "MONTHLY12":
 		return computev1.BillingMode_BILLING_MODE_MONTHLY_12, nil
 	default:
-		return 0, fmt.Errorf("unknown billing mode %q (examples: BILLING_MODE_HOURLY, monthly-3)", raw)
+		return 0, refuse("unknown billing mode %q (examples: BILLING_MODE_HOURLY, monthly-3)", raw)
 	}
 }

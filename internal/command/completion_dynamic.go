@@ -39,11 +39,11 @@ func completeNames(opts *rootOptions, kindName string) completionFunc {
 		times := map[string]int{}
 		for _, scope := range scopes {
 			err := eachListed(cmd, cc, kind, scope, func(item protoreflect.Message) {
-				label := stringSubField(item, "display_name")
+				label := displayName(item)
 				if label == "" {
 					label = stringSubField(item, "hostname")
 				}
-				names, labels = append(names, stringSubField(item, "name")), append(labels, label)
+				names, labels = append(names, ownName(item)), append(labels, label)
 				times[label]++
 			})
 			if err != nil {

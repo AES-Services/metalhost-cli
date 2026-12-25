@@ -349,8 +349,11 @@ func (r *oneRequest) retryCommand() string {
 		return ""
 	}
 	say := !r.given[id]
-	if r.text(id) == "" {
+	switch text := r.text(id); {
+	case text == "":
 		r.input.Set(r.field(id), protoreflect.ValueOfString(newRequestID()))
+	case uuidPattern.MatchString(text): // the API takes no capitals, which some programs make
+		r.input.Set(r.field(id), protoreflect.ValueOfString(strings.ToLower(text)))
 	}
 
 	words := []string{r.cmd.CommandPath()}

@@ -1,7 +1,6 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -39,7 +38,7 @@ func requireProject(ctx *commandContext, explicit string) (string, error) {
 	if ctx.profile.Project != "" {
 		return ctx.profile.Project, nil
 	}
-	return "", errors.New("project is required; pass --project or set METALHOST_PROJECT/profile default")
+	return "", refuse("project is required; pass --project or set METALHOST_PROJECT/profile default")
 }
 
 // requireOrg resolves the organization scope the same way requireProject does
@@ -53,7 +52,7 @@ func requireOrg(ctx *commandContext, explicit string) (string, error) {
 	if strings.TrimSpace(ctx.profile.Organization) != "" {
 		return ctx.profile.Organization, nil
 	}
-	return "", errors.New("organization is required; pass --org or set METALHOST_ORGANIZATION/profile default")
+	return "", refuse("organization is required; pass --org or set METALHOST_ORGANIZATION/profile default")
 }
 
 // orgOrDefault resolves the org scope but tolerates an empty result, for RPCs

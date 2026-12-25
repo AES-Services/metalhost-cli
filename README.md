@@ -1,8 +1,12 @@
 # Metalhost CLI
 
-`metalhost` is the public command-line client for AES Metalhost. The current stable release is `v1.0.0`. It uses the public `github.com/AES-Services/metalhost-sdk` generated Connect clients.
+`metalhost` is the command-line client for [Metalhost](https://metalhost.com). It manages VMs, disks, backups, networks, bare-metal servers, billing, monitoring and access from a terminal or a script.
 
-This branch also includes scoped automation, monitoring, and keyless GitHub Actions. See [Automation](docs/AUTOMATION.md) and [Observability](docs/OBSERVABILITY.md). Those commands need a matching backend and SDK `v1.3.0` or later. Managed runners are not part of this integration.
+- [Command reference](docs/COMMAND_REFERENCE.md): what each command group does
+- [Scripting](docs/SCRIPTING.md): output formats, exit codes, waiting, safe retries
+- [Backups](docs/BACKUPS.md): disks, whole VMs, automatic schedules
+- [Automation](docs/AUTOMATION.md): keys with few permissions, service accounts, GitHub Actions without a stored key
+- [Observability](docs/OBSERVABILITY.md): metrics, alerts, webhooks
 
 ## Install
 
@@ -15,156 +19,119 @@ metalhost version
 
 Write the name in full, as above: Homebrew installs from a tap outside its own only when the cask is named in full. Update with `brew upgrade metalhost`. The cask comes from [AES-Services/homebrew-metalhost](https://github.com/AES-Services/homebrew-metalhost) and is rewritten by each stable release. Because releases are not signed or notarized by Apple, the cask clears macOS's quarantine mark from the binary when it installs it.
 
-macOS and Linux installer:
+Installer for macOS and Linux:
 
 ```sh
-curl -fsSL https://metalhost.net/install-cli.sh | bash
-metalhost version
+curl -fsSL https://metalhost.com/install-cli.sh | bash
 ```
 
-Pin the current release or choose a destination:
+It installs the latest stable release. Choose another folder with `INSTALL_DIR`, or a certain [release](https://github.com/AES-Services/metalhost-cli/releases) with `VERSION`. Both go to `bash`, not to `curl`:
 
 ```sh
-curl -fsSL https://metalhost.net/install-cli.sh | VERSION=v1.0.0 bash
-curl -fsSL https://metalhost.net/install-cli.sh | INSTALL_DIR="$HOME/.local/bin" bash
+curl -fsSL https://metalhost.com/install-cli.sh | INSTALL_DIR="$HOME/.local/bin" bash
 ```
 
-The installer downloads a release archive and verifies it when `checksums.txt` is available (`sha256sum` is required for that check). It supports macOS and Linux; it does not install on Windows.
+The installer compares the download with the release's `checksums.txt`, for which it needs `sha256sum` or `shasum`. Without the comparison it installs nothing.
 
-GitHub Releases contains prebuilt `.tar.gz` archives for Linux/macOS and `.zip` archives for Windows, plus `checksums.txt`. Releases are not currently cryptographically signed. Windows users can download the appropriate ZIP, verify its SHA-256 entry in `checksums.txt`, extract `metalhost.exe`, and place it on `PATH`.
+Windows: download the ZIP for your processor from [GitHub Releases](https://github.com/AES-Services/metalhost-cli/releases), compare its SHA-256 with the entry in `checksums.txt`, extract `metalhost.exe` and put it in a folder on your `PATH`. Releases are not signed.
 
-Install or build with Go on any supported platform:
+With Go, on any platform:
 
 ```sh
-go install github.com/AES-Services/metalhost-cli/cmd/metalhost@v1.0.0
+go install github.com/AES-Services/metalhost-cli/cmd/metalhost@latest
 ```
 
-```sh
-make ci
-./bin/metalhost version
-```
+From a checkout of this repository, `make ci` runs the tests and builds `./bin/metalhost`.
 
-`make ci` runs `go test ./...` and builds the binary.
-
-## Initialize and authenticate
-
-For an interactive first run:
+## Sign in
 
 ```sh
 metalhost init
 metalhost auth whoami
 ```
 
-`init` creates or updates a profile, authenticates with an existing API key or email/password, and selects project and datacenter defaults. If you have no account yet, it opens the web app's sign-up page first. OIDC is presented by the wizard but currently redirects you to run `metalhost auth login --oidc google|github`. `--force` allows profile replacement; `--non-interactive` fails instead of prompting and is not a complete unattended initializer.
+`init` asks how you sign in, checks it, and saves your organization, project and datacenter as defaults. Without an account, pick "Sign up": it opens the sign-up page in your browser first.
 
-Direct authentication flows include:
+With a Google or GitHub account, make an API key in the web app (Developers > Personal API keys) and paste it into `init`. Signing in with Google or GitHub in the browser does not work from the CLI yet.
+
+Without the questions of `init`:
 
 ```sh
-metalhost auth signup    # opens the sign-up page in your browser
-metalhost auth verify --endpoint https://api.metalhost.net --token TOKEN
-metalhost auth login --endpoint https://api.metalhost.net --email you@example.com
-metalhost auth login --endpoint https://api.metalhost.net --oidc google
+metalhost auth login --email you@example.com
 METALHOST_API_KEY=aes_... metalhost auth login --api-key
-metalhost auth whoami
 ```
 
-Email/password and OIDC logins complete MFA interactively when required. `auth mfa-submit` supports a separate scripted challenge-token flow, and `auth link --oidc` links an identity to an authenticated account. Credentials are stored in the selected profile with file mode `0600`.
+`auth login --api-key` checks the key and saves it in the active profile, or in a new profile `default` when there is none. `init` cannot run without somebody to answer, so use this command, or only set `METALHOST_API_KEY`, in a script. `metalhost iam sessions logout` signs out: it revokes the key in use and removes it from the profile.
 
-## Configuration and precedence
+## Names
 
-Default config paths:
-
-- macOS/Linux: `$XDG_CONFIG_HOME/metalhost/config.yaml`, or `~/.config/metalhost/config.yaml` when `XDG_CONFIG_HOME` is unset.
-- Windows: `%AppData%\Metalhost\config.yaml`.
-
-`--config PATH` selects another file. `--profile NAME` selects a profile for one invocation; otherwise `METALHOST_PROFILE`, then `current_profile`, is used.
-
-For endpoint, format, and scope, command flags override environment variables, which override profile values. Command-local scope flags take precedence over global scope flags. Supported variables are:
-
-```text
-METALHOST_PROFILE
-METALHOST_ENDPOINT
-METALHOST_API_KEY
-METALHOST_ORGANIZATION
-METALHOST_PROJECT
-METALHOST_REGION
-METALHOST_FORMAT
-```
-
-Use fully qualified scope names, including `organizations/acme`, `projects/demo`, and `datacenters/us-dal-1`.
-
-All commands inherit:
-
-```text
---config PATH
---profile NAME
---endpoint URL
--o, --format table|json|yaml
--q, --quiet
---project NAME
---org NAME
---region NAME
---wait
---wait-timeout DURATION
-```
-
-`--quiet` overrides the configured format and prints resource names for scripting.
-
-## Everyday resource commands
-
-Service-specific commands expose the full action and flag set:
+Commands take a resource the way tables show it:
 
 ```sh
-metalhost catalog datacenter list
-metalhost project list --org organizations/acme
-metalhost vm list --project projects/demo
-metalhost vm create --project projects/demo --region datacenters/us-dal-1 --vcpus 4 --ram-gib 16 --cpu-class cascadelake --image ubuntu-24-04 --disk-size-gib 50
-metalhost disk create --project projects/demo --region datacenters/us-dal-1 --size-gib 100 --class nvme
-metalhost network create --project projects/demo --region datacenters/us-dal-1 --subnet projects/demo/vpcs/main/subnets/app
-metalhost wallet account list --org organizations/acme
+metalhost vm list
+metalhost vm get web-1
+metalhost disk attach data --vm web-1
+metalhost public-ip get 203.0.113.7
 ```
 
-Top-level `get`, `describe`, and `delete` provide one grammar for registered kinds:
+Write its ID, its display name, a VM's hostname, a public address, or the whole name such as `virtual-machines/ID`. When several resources have the same name, nothing is done: the command lists them, and you use the whole name of the one you mean. The name is looked for in the active project. Invoices, top-ups, payment methods and names inside a file need the whole name.
+
+`--project demo`, `--org acme` and `--region us-dal-1` are short for the whole names too.
+
+## Everyday commands
+
+```sh
+metalhost catalog capacity                 # CPU classes, GPUs and what is free
+metalhost vm image list                    # images for --image
+metalhost catalog pricing quote --vcpus 4 --ram-gib 16 --cpu-class cascadelake --boot-disk-gib 50
+
+metalhost vm ssh-key create --id laptop --public-key "$(cat ~/.ssh/id_ed25519.pub)"
+metalhost vm create --hostname web-1 --vcpus 4 --ram-gib 16 --cpu-class cascadelake \
+  --image ubuntu-24-04 --disk-size-gib 50 --ssh-key-name laptop --wait
+metalhost vm get web-1
+
+metalhost disk create --display-name data --size-gib 100 --wait
+metalhost disk attach data --vm web-1 --wait
+
+metalhost vm stop web-1 --wait
+metalhost vm delete web-1
+```
+
+A VM needs an SSH key or a password: without one nobody can sign in to it. It is billed by the hour unless `--billing-mode` is a monthly one. Then the price of the whole term is shown and charged when the VM is created.
+
+`get`, `describe` and `delete` work the same for every kind:
 
 ```sh
 metalhost get vm
-metalhost get disk projects/demo/disks/data -o yaml
-metalhost describe project projects/demo
-metalhost delete webhook projects/demo/webhook-subscriptions/builds --yes
+metalhost get disk data -o yaml
+metalhost describe project demo
+metalhost delete webhook builds --yes
 ```
 
-Canonical kinds are `vm`, `ssh-key`, `disk`, `file-share`, `network`, `baremetal`, `webhook`, and `project`; aliases are accepted. `get KIND` lists and supports `--page-size`, `--page-token`, `--limit`, and `--all`. `get KIND NAME` and `describe` fetch one. Delete is available only when the API exposes a delete RPC and prompts unless `--yes` is passed.
+The kinds are `vm`, `ssh-key`, `disk`, `file-share`, `network`, `vpc`, `public-ip`, `load-balancer`, `security-group`, `baremetal`, `webhook` and `project`. `delete` runs the delete command of that kind, with the same question. A bare-metal server is not deleted here; see [below](#order-a-bare-metal-server).
 
-`apply` accepts YAML or JSON:
+`apply` creates or changes a disk or a backup schedule from a YAML or JSON file:
 
 ```sh
-metalhost apply -f disk.yaml
-metalhost get disk projects/demo/disks/data -o yaml |
-  metalhost apply --kind disk -f -
+metalhost get disk data -o yaml > disk.yaml
+metalhost apply --kind disk -f disk.yaml
 ```
 
-An envelope document has `kind`, optional `parent`, and `spec`. A bare resource document requires `--kind` and, for creates without another project default, `--parent`. A populated `spec.name` selects update; no name selects create.
+With a `name` in the file, only what differs is sent. Fields you leave out stay, and an empty value clears a field. Without a `name`, it creates a new resource. A file holds one document. A VM is created with `metalhost vm apply -f FILE`.
 
-## Output, waiting, and exits
+## Private networks
 
-- `table` is the default human format.
-- `json` uses protobuf JSON names and enum strings.
-- `yaml` is produced from protobuf JSON semantics.
-- `--quiet`/name output emits only resource names.
+A VPC is a private network of your project. A subnet of it becomes a network that VMs can join in one datacenter:
 
-`--wait` inspects operation-bearing responses, polls every two seconds, and replaces the original response with the terminal operation. A response that carries a resource and only the name of its operation, such as that of `vpc create`, `load-balancer create` or `network create`, is printed itself once the operation has succeeded. Its default timeout is 10 minutes; `--wait-timeout 0` removes the limit. `metalhost ops wait NAME` is the explicit polling command and defaults to `--timeout 30m`.
+```sh
+metalhost vpc create --display-name backend --wait
+metalhost vpc subnet create backend --display-name app --ipv4-range 10.20.0.0/20 --wait
+metalhost vpc subnet attach app --datacenter us-dal-1 --wait
+metalhost network create --subnet app --display-name app --region us-dal-1 --wait
+metalhost network list
+```
 
-Terminal operation states, including `FAILED` and `CANCELLED`, are rendered as responses; scripts must inspect the operation state. `ops wait` also returns the last operation without an error when its timeout is reached. Transport/RPC errors and the global `--wait` timeout are nonzero.
-
-Stable error exits are `0` success, `1` generic, `2` invalid argument/failed precondition/out of range, `3` permission denied, `4` unauthenticated, `5` not found, `6` unavailable/deadline exceeded, `9` already exists, and `130` interrupted.
-
-See [Command reference](docs/COMMAND_REFERENCE.md) and [Scripting guide](docs/SCRIPTING.md).
-
-## Command groups
-
-The root command includes `init`, `auth`, `profile`, `get`, `describe`, `delete`, `apply`, `iam`, `automation`, `monitoring`, `catalog`, `health`, `project`, `org`, `ops`, `vm`, `storage`, `disk`, `file-share`, `network`, `firewall`, `wallet`, `quota`, `audit`, `baremetal`, `webhook`, `support`, `completion`, and `version`.
-
-Use `metalhost COMMAND --help` for command-local flags and actions.
+Then create VMs with `--network app`. `metalhost network delete app` removes the network again, with its subnet and VPC when nothing else uses them.
 
 ## Order a bare-metal server
 
@@ -172,19 +139,54 @@ Use `metalhost COMMAND --help` for command-local flags and actions.
 metalhost baremetal catalog list
 metalhost baremetal preview --sku SKU --term 12
 metalhost baremetal order web-1 --sku SKU --term 12 --os-image ubuntu-24-04 \
-  --ssh-key-name SSH_KEY --accept-terms VERSION
+  --ssh-key-name laptop --accept-terms VERSION
 metalhost baremetal orders list --open
 ```
 
-`preview` shows the price, what is paid in advance, the minimum commitment, the delivery estimate, the version of the service terms, and anything that stops the order. `order` shows the same, and how the server will be set up, and asks before it places the order. It needs an SSH key (`metalhost get ssh-key` lists yours) or a setup script (`--user-data-file`), because nobody could sign in to the server without one. An order takes the advance payment and commits your organization to the contract term. The payment goes back to your wallet if you cancel the order before it is confirmed. After that it is not refunded, unless a server is so late that you can cancel it.
+`preview` shows the price, what is paid in advance, the minimum commitment, the delivery estimate, the version of the service terms, and anything that stops the order. `order` shows the same, and how the server will be set up, and asks before it places the order. It needs an SSH key (`metalhost get ssh-key` lists yours) or a setup script (`--user-data-file`), because nobody could sign in to the server without one.
 
-`baremetal contract end NAME` ends a server's contract; it shows the date and what is owed first. To order from a script, see [Scripting](docs/SCRIPTING.md#order-a-server).
+An order takes the advance payment and commits your organization to the contract term. The payment goes back to your wallet if you cancel the order before it is confirmed. After that you cannot get it back by cancelling, unless a server is so late that you can cancel it (`metalhost baremetal orders cancel-server ORDER SERVER`).
+
+`metalhost baremetal contract end web-1` ends a server's contract. It shows the date and what is owed first. To order from a script, see [Scripting](docs/SCRIPTING.md#order-a-server).
+
+## Settings
+
+Settings are saved in profiles, in one file that only you can read:
+
+- macOS and Linux: `$XDG_CONFIG_HOME/metalhost/config.yaml`, or `~/.config/metalhost/config.yaml`
+- Windows: `%AppData%\Metalhost\config.yaml`
+
+```sh
+metalhost profile create work --endpoint https://api.metalhost.net --organization acme --project demo --region us-dal-1
+metalhost profile use work
+metalhost profile set work --project other
+metalhost profile list
+```
+
+A flag wins over an environment variable, and a variable wins over the profile:
+
+| Flag | Variable | Meaning |
+|---|---|---|
+| `--profile NAME` | `METALHOST_PROFILE` | the profile to use |
+| `--endpoint URL` | `METALHOST_ENDPOINT` | the API, `https://api.metalhost.net` |
+| | `METALHOST_API_KEY` | the API key |
+| `--org NAME` | `METALHOST_ORGANIZATION` | organization |
+| `--project NAME` | `METALHOST_PROJECT` | project |
+| `--region NAME` | `METALHOST_REGION` | datacenter for what you create |
+| `-o, --format FORMAT` | `METALHOST_FORMAT` | `table`, `json` or `yaml` |
+
+`--region` on a list shows only that datacenter. Without the flag, a list covers all datacenters, whatever the variable or the profile says.
+
+These flags work on every command as well: `--config PATH` for another configuration file, `-q` to print only names, `--wait` to wait until the work is done, and `--wait-timeout` (10 minutes unless you say otherwise).
+
+`metalhost COMMAND --help` shows the flags of a command, with examples.
 
 ## Shell completion
 
-Generate completion for Bash, Zsh, Fish, or PowerShell:
+TAB completes commands, flags and the names of your resources.
 
 ```sh
+mkdir -p ~/.local/share/bash-completion/completions ~/.config/fish/completions
 metalhost completion bash > ~/.local/share/bash-completion/completions/metalhost
 metalhost completion zsh > "${fpath[1]}/_metalhost"
 metalhost completion fish > ~/.config/fish/completions/metalhost.fish
@@ -196,12 +198,8 @@ PowerShell:
 metalhost completion powershell | Out-String | Invoke-Expression
 ```
 
+Names come from the API. When it does not answer within three seconds, TAB offers none.
+
 ## Releases
 
-Pushing a `v*` tag runs tests and GoReleaser, then publishes GitHub release archives and checksums. For the next compatible release:
-
-```sh
-VERSION=v1.0.1
-git tag "$VERSION"
-git push origin "$VERSION"
-```
+Pushing a `v*` tag runs the tests, publishes the archives and checksums on GitHub, and updates the Homebrew cask. A tag such as `-rc.1` makes a prerelease, which the installer and Homebrew leave alone. Take the next number after the [latest release](https://github.com/AES-Services/metalhost-cli/releases/latest); a published version is never moved or reused.

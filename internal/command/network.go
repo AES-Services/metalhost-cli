@@ -1,7 +1,6 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -51,7 +50,7 @@ func newTenantNetworkCommand(opts *rootOptions) []*cobra.Command {
 			return err
 		}
 		if subnet == "" {
-			return errors.New("--subnet is required (a VPC subnet resource name, e.g. projects/p/vpcs/v/subnets/s)")
+			return refuse("--subnet is required (a VPC subnet resource name, e.g. projects/p/vpcs/v/subnets/s)")
 		}
 		if region == "" {
 			region = ctx.profile.Region
@@ -233,7 +232,7 @@ func parsePortMappings(raw []string) ([]*networkv1.PortMapping, error) {
 		}
 		if proto == "icmp" || strings.EqualFold(s, "icmp") {
 			if s != "" && s != "0" && !strings.EqualFold(s, "icmp") {
-				return nil, fmt.Errorf("ICMP has no ports: use --port icmp, not %s/icmp", s)
+				return nil, refuse("ICMP has no ports: use --port icmp, not %s/icmp", s)
 			}
 			out = append(out, &networkv1.PortMapping{Protocol: "icmp"})
 			continue
@@ -242,7 +241,7 @@ func parsePortMappings(raw []string) ([]*networkv1.PortMapping, error) {
 		if i := strings.IndexByte(s, ':'); i >= 0 {
 			t, err := strconv.Atoi(strings.TrimSpace(s[i+1:]))
 			if err != nil || t < 1 || t > 65535 {
-				return nil, fmt.Errorf("invalid VM port %q: must be 1..65535", s[i+1:])
+				return nil, refuse("invalid VM port %q: must be 1..65535", s[i+1:])
 			}
 			target, s = t, s[:i]
 		}
@@ -254,16 +253,16 @@ func parsePortMappings(raw []string) ([]*networkv1.PortMapping, error) {
 		}
 		start, err := strconv.Atoi(strings.TrimSpace(startStr))
 		if err != nil || start < 1 || start > 65535 {
-			return nil, fmt.Errorf("invalid port %q: must be 1..65535", startStr)
+			return nil, refuse("invalid port %q: must be 1..65535", startStr)
 		}
 		pm := &networkv1.PortMapping{Port: int32(start), Protocol: proto, TargetPort: int32(target)}
 		if target != 0 && endStr != "" {
-			return nil, fmt.Errorf("port forwarding takes a single port, not a range: %q", s)
+			return nil, refuse("port forwarding takes a single port, not a range: %q", s)
 		}
 		if endStr != "" {
 			end, err := strconv.Atoi(strings.TrimSpace(endStr))
 			if err != nil || end < start || end > 65535 {
-				return nil, fmt.Errorf("invalid end port %q: must be >= start and <= 65535", endStr)
+				return nil, refuse("invalid end port %q: must be >= start and <= 65535", endStr)
 			}
 			pm.EndPort = int32(end)
 		}

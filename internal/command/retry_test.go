@@ -1,8 +1,10 @@
 package command
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -134,6 +136,81 @@ func TestNamesAreLookedUpInTheProjectOfTheCommand(t *testing.T) {
 	}
 	requireText(t, "the read", api.only(t, "GetVmNetworkInterfaces").body, "projects/other")
 }
+
+func TestABackupTargetIsNamedLikeTheVMOrDisk(t *testing.T) {
+	vms, disks := `{"virtualMachines":[{"name":"virtual-machines/1","hostname":"web"},{"name":"virtual-machines/2","hostname":"both"}]}`, `{"disks":[{"name":"projects/p/disks/1","displayName":"data"},{"name":"projects/p/disks/2","displayName":"both"}]}`
+	create := func(target string) (*fakeAPI, cliResult) {
+		api := newFakeAPI(t, map[string][]string{"ListVirtualMachines": {vms}, "ListDisks": {disks}, "CreateSnapshotSchedule": {`{}`}})
+		return api, api.run(t, "storage", "backup-schedule", "create", "--target", target)
+	}
+	for typed, want := range map[string]string{"web": "virtual-machines/1", "data": "projects/p/disks/1", "virtual-machines/9": "virtual-machines/9"} {
+		api, got := create(typed)
+		if got.code != 0 {
+			t.Fatal(got.stderr)
+		}
+		requireText(t, typed, api.only(t, "CreateSnapshotSchedule").body, `"target":"`+want+`"`)
+	}
+	for typed, code := range map[string]int{"nothing": exitNotFound, "both": 2} {
+		api, got := create(typed)
+		if got.code != code || len(api.sent("CreateSnapshotSchedule")) != 0 {
+			t.Fatalf("%s: exit %d, %s", typed, got.code, got.stderr)
+		}
+	}
+}
+
+func TestAnAlertRuleIsNamedAsTheTableShowsIt(t *testing.T) {
+	rules := `{"rules":[{"id":"11111111-1111-4111-8111-111111111111","version":"4","spec":{"displayName":"CPU high"}},{"id":"2","version":"1","spec":{"displayName":"other"}}]}`
+	for _, typed := range []string{"CPU high", "11111111-1111-4111-8111-111111111111"} {
+		api := newFakeAPI(t, map[string][]string{"ListAlertRules": {rules}, "DeleteAlertRule": {`{}`}, "ListAlertInstances": {`{}`}})
+		if got := api.run(t, "monitoring", "rules", "delete", typed, "--yes"); got.code != 0 {
+			t.Fatal(got.stderr)
+		}
+		requireText(t, typed, api.only(t, "DeleteAlertRule").body, `"id":"11111111-1111-4111-8111-111111111111"`, `"expectedVersion":"4"`)
+		if got := api.run(t, "monitoring", "rules", "instances", typed); got.code != 0 {
+			t.Fatal(got.stderr)
+		}
+		requireText(t, typed, api.only(t, "ListAlertInstances").body, `"ruleId":"11111111-1111-4111-8111-111111111111"`)
+	}
+}
+
+func TestANewAlertRuleKeepsItsIDWhenItIsSentAgain(t *testing.T) {
+	const request = "AAAAAAAA-1111-4111-8111-111111111111" // capitals, as uuidgen writes them on macOS
+	send := func(method, body string, args ...string) map[string]any {
+		api := newFakeAPI(t, map[string][]string{method: {`{}`}})
+		api.stdin = body
+		if got := api.run(t, append(args, "--file", "-")...); got.code != 0 {
+			t.Fatal(got.stderr)
+		}
+		var sent map[string]any
+		if err := json.Unmarshal([]byte(api.only(t, method).body), &sent); err != nil {
+			t.Fatal(err)
+		}
+		return sent
+	}
+	rule := func(args ...string) map[string]any {
+		return send("SaveAlertRule", `{"spec":{"displayName":"CPU"}}`, append([]string{"monitoring", "rules", "save"}, args...)...)
+	}
+	first, again, other := rule("--request-id", request), rule("--request-id", request), rule()
+	if id, _ := first["id"].(string); !canonicalID.MatchString(id) || id != again["id"] || id == other["id"] || first["requestId"] != strings.ToLower(request) {
+		t.Fatalf("%v\n%v\n%v", first, again, other)
+	}
+	if own := rule(request); own["id"] != strings.ToLower(request) {
+		t.Fatal(own)
+	}
+
+	destination := func(body string) map[string]any {
+		return send("SaveAlertDestination", body, "monitoring", "destinations", "save", "--request-id", request)["destination"].(map[string]any)
+	}
+	made := destination(`{"destination":{"kind":"SLACK"},"webhookUrl":"https://example.invalid/x"}`)
+	if name, _ := made["name"].(string); !strings.HasPrefix(name, "alert-destinations/") || !canonicalID.MatchString(strings.TrimPrefix(name, "alert-destinations/")) || made["projectName"] != "projects/p" {
+		t.Fatal(made)
+	}
+	if kept := destination(`{"destination":{"name":"alert-destinations/1","projectName":"projects/other"}}`); kept["name"] != "alert-destinations/1" || kept["projectName"] != "projects/other" {
+		t.Fatal(kept)
+	}
+}
+
+var canonicalID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 func TestAPublicIPIsNamedByItsAddress(t *testing.T) {
 	api := newFakeAPI(t, map[string][]string{"ListPublicIps": {`{"publicIps":[{"name":"projects/p/public-ips/1","ipAddress":"203.0.113.7"}]}`}, "GetPublicIp": {`{}`}})

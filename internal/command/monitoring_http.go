@@ -36,11 +36,11 @@ func newMonitoringConfigCommand(opts *rootOptions) *cobra.Command {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "apiVersion: 1\ndatasources:\n  - name: Metalhost\n    type: prometheus\n    access: proxy\n    url: %s\n    jsonData:\n      httpMethod: POST\n      timeInterval: 30s\n      queryTimeout: 10s\n      prometheusType: Mimir\n      prometheusVersion: 3.2.1\n      manageAlerts: false\n      allowAsRecordingRulesTarget: false\n      disableRecordingRules: true\n      httpHeaderName1: Authorization\n    secureJsonData:\n      httpHeaderValue1: 'Bearer $METALHOST_METRICS_KEY'\n", quote(endpoints.Prometheus))
 		case "prometheus":
 			if strings.TrimSpace(keyFile) == "" {
-				return errors.New("--credentials-file is required")
+				return refuse("--credentials-file is required")
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "scrape_configs:\n  - job_name: metalhost\n    scrape_interval: 60s\n    scrape_timeout: 10s\n    honor_timestamps: true\n    authorization:\n      credentials_file: %s\n    http_sd_configs:\n      - url: %s\n        refresh_interval: 60s\n        authorization:\n          credentials_file: %s\n", quote(keyFile), quote(endpoints.ScrapeTargets), quote(keyFile))
 		default:
-			return errors.New("--target must be grafana or prometheus")
+			return refuse("--target must be grafana or prometheus")
 		}
 		return err
 	}}
@@ -73,14 +73,14 @@ between. Use -o json for the answer as Prometheus gives it.`, Example: examples(
 		values := url.Values{"query": {args[0]}}
 		path := "/api/v1/query"
 		if len(args[0]) == 0 || len(args[0]) > 32768 {
-			return errors.New("query must contain 1–32768 bytes")
+			return refuse("query must contain 1–32768 bytes")
 		}
 		if start != "" || end != "" {
 			from, fromErr := time.Parse(time.RFC3339, start)
 			to, toErr := time.Parse(time.RFC3339, end)
 			interval, stepErr := time.ParseDuration(step)
 			if fromErr != nil || toErr != nil || stepErr != nil || !from.Before(to) || to.Sub(from) > 7*24*time.Hour || interval < 30*time.Second {
-				return errors.New("range requires RFC3339 --start and --end within seven days and --step of at least 30s")
+				return refuse("range requires RFC3339 --start and --end within seven days and --step of at least 30s")
 			}
 			values.Set("start", strconv.FormatInt(from.Unix(), 10))
 			values.Set("end", strconv.FormatInt(to.Unix(), 10))

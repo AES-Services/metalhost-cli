@@ -2,7 +2,6 @@ package command
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -244,7 +243,7 @@ func loadCommandContext(opts *rootOptions) (*commandContext, error) {
 
 func (c *commandContext) sdkConfig() (metalhost.Config, error) {
 	if strings.TrimSpace(c.profile.Endpoint) == "" {
-		return metalhost.Config{}, errors.New("endpoint is required; set METALHOST_ENDPOINT or run `metalhost profile create NAME --endpoint URL`")
+		return metalhost.Config{}, refuse("endpoint is required; set METALHOST_ENDPOINT or run `metalhost profile create NAME --endpoint URL`")
 	}
 	if err := checkEndpoint(c.profile.Endpoint); err != nil {
 		return metalhost.Config{}, err
@@ -349,7 +348,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(ctx.profile.APIKey) == "" {
-				return errors.New("API key is required; set METALHOST_API_KEY or run `metalhost auth login --api-key`")
+				return refuse("API key is required; set METALHOST_API_KEY or run `metalhost auth login --api-key`")
 			}
 			client, err := ctx.iamClient()
 			if err != nil {
@@ -382,10 +381,10 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 				modes++
 			}
 			if modes == 0 {
-				return errors.New("say how to sign in: --email ADDRESS, or --api-key with the key in METALHOST_API_KEY")
+				return refuse("say how to sign in: --email ADDRESS, or --api-key with the key in METALHOST_API_KEY")
 			}
 			if modes > 1 {
-				return errors.New("use only one of --email, --api-key and --oidc")
+				return refuse("use only one of --email, --api-key and --oidc")
 			}
 			if loginAPIKey {
 				return loginWithEnvAPIKey(cmd, opts)

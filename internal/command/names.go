@@ -49,6 +49,7 @@ var nameKinds = map[string]nameKind{
 	"service-account": {title: "service account", see: "automation accounts list", service: "aes.iam.v1.AutomationService", list: "ListServiceAccounts", scope: "project_name"},
 	"credential":      {title: "key", see: "automation keys list", service: "aes.iam.v1.AutomationService", list: "ListCredentials", scope: "project_name"},
 	"github-trust":    {title: "GitHub trust policy", see: "automation github list", service: "aes.iam.v1.AutomationService", list: "ListGitHubTrusts", scope: "project_name"},
+	"alert-rule":      {title: "alert rule", see: "monitoring rules list", service: "aes.monitoring.v1.AlertService", list: "ListAlertRules", scope: "project_name"},
 	"destination":     {title: "alert destination", see: "monitoring destinations list", service: "aes.monitoring.v1.AlertService", list: "ListAlertDestinations", scope: "project_name"},
 	"api-key":         {title: "API key", see: "iam keys list", prefix: "api-keys/", service: "aes.iam.v1.IamService", list: "ListApiKeys"},
 	"mfa-device":      {title: "MFA device", see: "iam mfa list", service: "aes.iam.v1.IamService", list: "ListMFADevices"},
@@ -127,7 +128,7 @@ func lookUpName(cmd *cobra.Command, cc *commandContext, kind nameKind, typed str
 	var byID, byLabel []string
 	for _, scope := range scopes {
 		err := eachListed(cmd, cc, kind, scope, func(item protoreflect.Message) {
-			name := stringSubField(item, "name")
+			name := ownName(item)
 			switch {
 			case name == "":
 			case lastPart(name) == typed:
@@ -149,6 +150,27 @@ func lookUpName(cmd *cobra.Command, cc *commandContext, kind nameKind, typed str
 
 // listScope is what one list is limited to: request fields and their values.
 type listScope map[string]string
+
+// resolveBackupTarget is the VM or the disk that typed names.
+func resolveBackupTarget(cmd *cobra.Command, cc *commandContext, typed string) (string, error) {
+	vms, _, err := lookUpName(cmd, cc, nameKinds["vm"], typed)
+	if err != nil {
+		return "", err
+	}
+	disks, where, err := lookUpName(cmd, cc, nameKinds["disk"], typed)
+	if err != nil {
+		return "", err
+	}
+	switch found := append(vms, disks...); len(found) {
+	case 0:
+		return "", &exitError{code: exitNotFound, message: fmt.Sprintf("no VM and no disk %q%s", typed, where)}
+	case 1:
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s is %s\n", typed, found[0])
+		return found[0], nil
+	default:
+		return "", refuse("more than one VM or disk is called %q%s. Use the whole name of the one you mean:\n  %s", typed, where, strings.Join(found, "\n  "))
+	}
+}
 
 // scopesOf returns the lists that have all resources of a kind, and says in words where they are.
 func scopesOf(cmd *cobra.Command, cc *commandContext, kind nameKind) (scopes []listScope, where string, err error) {
@@ -187,7 +209,7 @@ func listNames(cmd *cobra.Command, cc *commandContext, kind nameKind) (names []s
 		return nil, "", err
 	}
 	err = eachListed(cmd, cc, kind, listScope{kind.scope: project}, func(item protoreflect.Message) {
-		if name := stringSubField(item, "name"); name != "" {
+		if name := ownName(item); name != "" {
 			names = append(names, name)
 		}
 	})
@@ -224,9 +246,28 @@ func eachListed(cmd *cobra.Command, cc *commandContext, kind nameKind, scope lis
 	}
 }
 
+// ownName is what identifies a resource: its name, or its ID where it has no name, as an alert rule.
+func ownName(item protoreflect.Message) string {
+	if name := stringSubField(item, "name"); name != "" {
+		return name
+	}
+	return stringSubField(item, "id")
+}
+
+// displayName is the name that a person gave a resource. An alert rule has it among its settings.
+func displayName(item protoreflect.Message) string {
+	if fd := item.Descriptor().Fields().ByName("spec"); fd != nil && fd.Message() != nil && !fd.IsList() && item.Has(fd) {
+		return stringSubField(item.Get(fd).Message(), "display_name")
+	}
+	return stringSubField(item, "display_name")
+}
+
 // hasLabel reports whether one of the texts by which people know a resource is exactly typed.
 func hasLabel(item protoreflect.Message, typed string) bool {
-	for _, field := range []string{"display_name", "hostname", "public_ipv4", "ipv4_address", "ip_address"} {
+	if displayName(item) == typed {
+		return true
+	}
+	for _, field := range []string{"hostname", "public_ipv4", "ipv4_address", "ip_address"} {
 		if stringSubField(item, field) == typed {
 			return true
 		}
@@ -275,6 +316,8 @@ var namedFlags = map[string]string{
 
 // flagsOfCommands names the kind of flags whose meaning depends on the command.
 var flagsOfCommands = map[string]map[string]string{
+	"storage backup-schedule create":               {"target": "backup-target"},
+	"storage backup-schedule list":                 {"target": "backup-target"},
 	"firewall create":                              {"destination": ""}, // a range of addresses
 	"vm create":                                    {"ssh-key-name": "ssh-key", "boot-disk-name": "disk"},
 	"vm from-backup":                               {"ssh-key-name": "ssh-key"},
@@ -308,6 +351,8 @@ var flagsOfCommands = map[string]map[string]string{
 	"automation github update":                     {"name": "github-trust"},
 	"automation github state":                      {"name": "github-trust"},
 	"automation github delete":                     {"name": "github-trust"},
+	"monitoring rules delete":                      {"id": "alert-rule"},
+	"monitoring rules instances":                   {"rule-id": "alert-rule"},
 	"monitoring destinations delete":               {"name": "destination"},
 	"monitoring destinations verify":               {"name": "destination"},
 	"monitoring guest status":                      {"name": "vm"},
@@ -531,6 +576,9 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 		}
 		if kind == "project" {
 			return cc.projectName(typed), nil
+		}
+		if kind == "backup-target" {
+			return resolveBackupTarget(cmd, cc, typed)
 		}
 		return resolveName(cmd, cc, kind, typed)
 	}

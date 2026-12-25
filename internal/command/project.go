@@ -89,7 +89,7 @@ func newProjectListCommand(opts *rootOptions) *cobra.Command {
 				}
 				orgs := idResp.Msg.GetAccessibleOrganizations()
 				if len(orgs) == 0 {
-					return fmt.Errorf("no accessible organizations on this account; pass --org to scope explicitly")
+					return refuse("no accessible organizations on this account; pass --org to scope explicitly")
 				}
 				scopes = orgs
 			}

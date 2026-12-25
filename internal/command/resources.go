@@ -1,7 +1,6 @@
 package command
 
 import (
-	"errors"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -52,7 +51,7 @@ func projectParent(c *commandContext) (string, error) { return requireProject(c,
 
 func orgParent(c *commandContext) (string, error) {
 	if strings.TrimSpace(c.profile.Organization) == "" {
-		return "", errors.New("organization is required; pass --org or set a profile default")
+		return "", refuse("organization is required; pass --org or set a profile default")
 	}
 	return c.profile.Organization, nil
 }

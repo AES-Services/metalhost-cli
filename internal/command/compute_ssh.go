@@ -1,7 +1,6 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -52,7 +51,7 @@ func newSSHKeyCommands(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(keyID) == "" || strings.TrimSpace(publicKey) == "" {
-				return errors.New("--id and --public-key are required")
+				return refuse("--id and --public-key are required")
 			}
 			client, err := ctx.sshKeyClient()
 			if err != nil {

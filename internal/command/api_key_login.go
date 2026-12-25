@@ -3,7 +3,6 @@ package command
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -25,7 +24,7 @@ const productionEndpoint = "https://api.metalhost.net"
 func loginWithEnvAPIKey(cmd *cobra.Command, opts *rootOptions) error {
 	key := strings.TrimSpace(os.Getenv("METALHOST_API_KEY"))
 	if key == "" {
-		return errors.New("set METALHOST_API_KEY before running `metalhost auth login --api-key`")
+		return refuse("set METALHOST_API_KEY before running `metalhost auth login --api-key`")
 	}
 	cfg, err := config.Load(opts.configPath)
 	if err != nil {
@@ -76,7 +75,7 @@ func profileForKey(cfg *config.File, given string) (string, *config.Profile, err
 		return cmp.Or(name, "default"), &config.Profile{}, nil
 	}
 	if name == "" {
-		return "", nil, errors.New("select a profile first with `metalhost profile use NAME`")
+		return "", nil, refuse("select a profile first with `metalhost profile use NAME`")
 	}
 	prof := cfg.Profiles[name]
 	if prof == nil {

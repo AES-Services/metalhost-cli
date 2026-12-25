@@ -36,7 +36,7 @@ func vmApplyCommand(opts *rootOptions) *cobra.Command {
 			"Example:\n  metalhost vm apply -f vm.yaml",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(file) == "" {
-				return fmt.Errorf("-f/--file is required")
+				return refuse("-f/--file is required")
 			}
 			data, err := readManifestInput(file)
 			if err != nil {

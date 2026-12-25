@@ -14,14 +14,14 @@ func newAutomationCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "automation", Short: "Scoped keys, service accounts, and GitHub trust policies"}
 	cmd.AddCommand(observabilityRPC(opts, "capabilities", "aes.iam.v1.AutomationService", "ListCapabilities", false, false))
 	for _, group := range []struct {
-		name    string
-		methods [][2]string
+		name, short string
+		methods     [][2]string
 	}{
-		{"accounts", [][2]string{{"list", "ListServiceAccounts"}, {"get", "GetServiceAccount"}, {"create", "CreateServiceAccount"}, {"update", "UpdateServiceAccount"}, {"state", "SetServiceAccountState"}, {"delete", "DeleteServiceAccount"}}},
-		{"keys", [][2]string{{"list", "ListCredentials"}, {"create", "CreateCredential"}, {"rotate", "RotateCredential"}, {"revoke", "RevokeCredential"}}},
-		{"github", [][2]string{{"list", "ListGitHubTrusts"}, {"create", "CreateGitHubTrust"}, {"update", "UpdateGitHubTrust"}, {"state", "SetGitHubTrustState"}, {"delete", "DeleteGitHubTrust"}}},
+		{"accounts", "Service accounts: users for programs, which own keys", [][2]string{{"list", "ListServiceAccounts"}, {"get", "GetServiceAccount"}, {"create", "CreateServiceAccount"}, {"update", "UpdateServiceAccount"}, {"state", "SetServiceAccountState"}, {"delete", "DeleteServiceAccount"}}},
+		{"keys", "Keys with few permissions, for you or a service account", [][2]string{{"list", "ListCredentials"}, {"create", "CreateCredential"}, {"rotate", "RotateCredential"}, {"revoke", "RevokeCredential"}}},
+		{"github", "GitHub Actions that may sign in without a stored key", [][2]string{{"list", "ListGitHubTrusts"}, {"create", "CreateGitHubTrust"}, {"update", "UpdateGitHubTrust"}, {"state", "SetGitHubTrustState"}, {"delete", "DeleteGitHubTrust"}}},
 	} {
-		sub := &cobra.Command{Use: group.name, Short: "Manage " + group.name + " using the public API contract"}
+		sub := &cobra.Command{Use: group.name, Short: group.short}
 		for _, method := range group.methods {
 			secret := group.name == "keys" && (method[0] == "create" || method[0] == "rotate")
 			sub.AddCommand(observabilityRPC(opts, method[0], "aes.iam.v1.AutomationService", method[1], method[0] != "list" && method[0] != "get", secret))
@@ -32,12 +32,12 @@ func newAutomationCommand(opts *rootOptions) *cobra.Command {
 }
 
 func newMonitoringCommand(opts *rootOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "monitoring", Short: "Project metric capabilities, samples, rules, incidents, and destinations"}
+	cmd := &cobra.Command{Use: "monitoring", Short: "Measurements of VMs and load balancers, alert rules, incidents and alert destinations"}
 	cmd.AddCommand(newMonitoringConfigCommand(opts), newPromQLCommand(opts))
 	for _, method := range [][2]string{{"catalog", "ListMetricDescriptors"}, {"vms", "ListVMMonitoring"}, {"query", "QueryVMMonitoring"}} {
 		cmd.AddCommand(observabilityRPC(opts, method[0], "aes.monitoring.v1.MonitoringService", method[1], false, false))
 	}
-	guest := &cobra.Command{Use: "guest", Short: "Optional guest monitoring enrollment (never automatically stops or starts a VM)", Long: "Inspect status first. Existing VMs without the identity device require an explicitly approved stop/start: stop using the compute command, wait for completion, enable with confirm_device_attachment=true, then explicitly start the VM. Prepared new VMs need no restart. Enrollment returns public installation configuration, not an API key. Revocation blocks ingestion but does not uninstall guest software."}
+	guest := &cobra.Command{Use: "guest", Short: "Measurements from inside a VM, such as file systems and processes", Long: "Measurements from inside a VM. A small collector in the VM sends them.\n\nLook at `metalhost monitoring guest status NAME` first. A VM that was made without the monitoring device needs a restart: stop it, run `metalhost monitoring guest enable NAME --confirm-device-attachment`, and start it again. No command here stops or starts a VM by itself."}
 	for _, method := range [][2]string{{"status", "GetEnhancedMonitoring"}, {"enable", "EnableEnhancedMonitoring"}, {"set-paused", "SetEnhancedMonitoringPaused"}, {"revoke", "RevokeEnhancedMonitoring"}} {
 		guest.AddCommand(observabilityRPC(opts, method[0], "aes.monitoring.v1.MonitoringService", method[1], method[0] != "status", false))
 	}

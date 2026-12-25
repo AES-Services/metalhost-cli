@@ -59,21 +59,22 @@ echo "→ Installing metalhost ${tag} (${platform_os}/${platform_arch})"
 curl -fsSL "$archive_url" -o "${tmpdir}/${archive}" \
   || err "download failed: ${archive_url}"
 
-if curl -fsSL "$checksums_url" -o "${tmpdir}/checksums.txt" 2>/dev/null; then
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256_check() { sha256sum -c -; }
-  elif command -v shasum >/dev/null 2>&1; then
-    sha256_check() { shasum -a 256 -c -; }
-  else
-    err "required command not found: sha256sum or shasum"
-  fi
-  (
-    cd "$tmpdir"
-    grep -F " ${archive}" checksums.txt | sha256_check >/dev/null \
-      || err "checksum verification failed"
-  )
-  echo "→ Checksum verified"
+curl -fsSL "$checksums_url" -o "${tmpdir}/checksums.txt" \
+  || err "download failed: ${checksums_url} (nothing was installed, because the download cannot be checked)"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256_check() { sha256sum -c -; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256_check() { shasum -a 256 -c -; }
+else
+  err "required command not found: sha256sum or shasum"
 fi
+(
+  cd "$tmpdir"
+  grep -F " ${archive}" checksums.txt | sha256_check >/dev/null \
+    || err "checksum verification failed"
+)
+echo "→ Checksum verified"
 
 tar -xzf "${tmpdir}/${archive}" -C "$tmpdir" "$BINARY"
 [ -f "${tmpdir}/${BINARY}" ] || err "archive did not contain ${BINARY} binary"

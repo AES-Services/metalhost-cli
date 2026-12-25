@@ -1,7 +1,6 @@
 package command
 
 import (
-	"fmt"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -248,7 +247,7 @@ func parseSupportStatus(s string) (supportv1.TicketStatus, error) {
 	case "CLOSED":
 		return supportv1.TicketStatus_TICKET_STATUS_CLOSED, nil
 	default:
-		return 0, fmt.Errorf("invalid status %q (want OPEN|PENDING_CUSTOMER|PENDING_STAFF|RESOLVED|CLOSED)", s)
+		return 0, refuse("invalid status %q (want OPEN|PENDING_CUSTOMER|PENDING_STAFF|RESOLVED|CLOSED)", s)
 	}
 }
 
@@ -265,7 +264,7 @@ func parseSupportPriority(s string) (supportv1.TicketPriority, error) {
 	case "URGENT":
 		return supportv1.TicketPriority_TICKET_PRIORITY_URGENT, nil
 	default:
-		return 0, fmt.Errorf("invalid priority %q (want LOW|NORMAL|HIGH|URGENT)", s)
+		return 0, refuse("invalid priority %q (want LOW|NORMAL|HIGH|URGENT)", s)
 	}
 }
 
@@ -284,7 +283,7 @@ func parseSupportCategory(s string) (supportv1.TicketCategory, error) {
 	case "FEATURE":
 		return supportv1.TicketCategory_TICKET_CATEGORY_FEATURE, nil
 	default:
-		return 0, fmt.Errorf("invalid category %q (want GENERAL|TECHNICAL|BILLING|ABUSE|FEATURE)", s)
+		return 0, refuse("invalid category %q (want GENERAL|TECHNICAL|BILLING|ABUSE|FEATURE)", s)
 	}
 }
 
@@ -302,7 +301,7 @@ func parseSupportResourceRefs(in []string) ([]*supportv1.ResourceRef, error) {
 		}
 		parts := strings.SplitN(raw, "=", 3)
 		if len(parts) < 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-			return nil, fmt.Errorf("invalid --resource %q (want type=ID or type=ID=display)", raw)
+			return nil, refuse("invalid --resource %q (want type=ID or type=ID=display)", raw)
 		}
 		ref := &supportv1.ResourceRef{
 			Type: strings.TrimSpace(parts[0]),

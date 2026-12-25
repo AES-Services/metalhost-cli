@@ -2,7 +2,6 @@ package command
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -130,7 +129,7 @@ func newBackupScheduleCommand(opts *rootOptions) *cobra.Command {
 		}
 		return doList(cmd, cc, cl.ListSnapshotSchedules, &storagev1.ListSnapshotSchedulesRequest{ProjectName: parent, Target: target, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}, pages.all)
 	}}
-	list.Flags().StringVar(&target, "target", "", "filter by project, VM, or disk resource name")
+	list.Flags().StringVar(&target, "target", "", "only the schedules of this VM or disk")
 	addPageFlags(list, &pages)
 	cmd.AddCommand(list)
 	var yes bool
@@ -189,14 +188,14 @@ func backupScheduleWriteCommand(opts *rootOptions, update bool) *cobra.Command {
 			switch schedule.Cadence {
 			case "HOURLY", "DAILY", "WEEKLY":
 			default:
-				return fmt.Errorf("cadence must be hourly, daily, or weekly")
+				return refuse("cadence must be hourly, daily, or weekly")
 			}
 		}
 		if schedule.HourUtc < 0 || schedule.HourUtc > 23 || schedule.MinuteUtc < 0 || schedule.MinuteUtc > 59 || schedule.WeekdayUtc < 0 || schedule.WeekdayUtc > 6 {
-			return fmt.Errorf("UTC time must use hour 0–23, minute 0–59, and weekday 0–6")
+			return refuse("UTC time must use hour 0–23, minute 0–59, and weekday 0–6")
 		}
 		if schedule.RetentionCount < 1 || schedule.RetentionCount > 100 {
-			return fmt.Errorf("keep must be between 1 and 100")
+			return refuse("keep must be between 1 and 100")
 		}
 		if update {
 			schedule.Name = args[0]
@@ -211,7 +210,7 @@ func backupScheduleWriteCommand(opts *rootOptions, update bool) *cobra.Command {
 				}
 			}
 			if len(paths) == 0 {
-				return fmt.Errorf("specify at least one field to update")
+				return refuse("specify at least one field to update")
 			}
 			return do(cmd, cc, cl.UpdateSnapshotSchedule, &storagev1.UpdateSnapshotScheduleRequest{Schedule: schedule, UpdateMask: &fieldmaskpb.FieldMask{Paths: paths}})
 		}
@@ -223,7 +222,7 @@ func backupScheduleWriteCommand(opts *rootOptions, update bool) *cobra.Command {
 		return cc.write(resp.Msg)
 	}}
 	if !update {
-		cmd.Flags().StringVar(&schedule.Target, "target", "", "project, VM, or disk resource name (defaults to the selected project)")
+		cmd.Flags().StringVar(&schedule.Target, "target", "", "VM or disk to back up (defaults to the whole project)")
 		cmd.Flags().StringVar(&key, "idempotency-key", "", "reuse this key for retries of the same schedule creation")
 	}
 	cmd.Flags().StringVar(&schedule.Cadence, "cadence", "daily", "hourly, daily, or weekly")

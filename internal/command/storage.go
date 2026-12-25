@@ -2,7 +2,6 @@ package command
 
 import (
 	"context"
-	"fmt"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -71,7 +70,7 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 	var labelPairs, annotationPairs []string
 	create := &cobra.Command{Use: "create", Short: "Create a disk", RunE: func(cmd *cobra.Command, _ []string) error {
 		if fromSnapshot != "" && diskID == "" {
-			return fmt.Errorf("--id is required with --from-backup; reuse it when retrying the restore")
+			return refuse("--id is required with --from-backup; reuse it when retrying the restore")
 		}
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
