@@ -158,8 +158,8 @@ var requestInfos = map[string]requestInfo{
 	"CreateSubscription": {short: "Create a webhook and write its secret to a file", required: []string{"name", "endpoint_url"}, prepare: func(r *oneRequest) error {
 		r.input.Set(r.field("name"), protoreflect.ValueOfString(webhookName(r.text("name"))))
 		return nil
-	}, help: map[string]string{"name": "a name for the new webhook, such as builds"}, example: `
-  metalhost webhook create-from-file --name builds --url https://hooks.example.com/metalhost --event "compute.vm.*" --secret-file webhook-secret`},
+	}, help: map[string]string{"name": "a name for the new webhook, such as acme-builds; no other webhook at Metalhost can have the same one, and that of a deleted webhook stays taken"}, example: `
+  metalhost webhook create-from-file --name acme-builds --url https://hooks.example.com/metalhost --event "compute.vm.*" --secret-file webhook-secret`},
 	"RotateSubscriptionSecret": {short: "Give a webhook a new signing secret", prepare: fromCurrentAs("GetSubscription", "subscription", map[string]string{"expected_secret_version": "secret_version"}),
 		help: map[string]string{"overlap-seconds": "how long the old secret stays valid, up to 86400 (default: it stops at once)"}},
 	"RegenerateRecoveryCodes": {short: "Replace your recovery codes; the old ones stop working", argument: "totp_code", help: map[string]string{"totp-code": "the current code of your authenticator app"}},

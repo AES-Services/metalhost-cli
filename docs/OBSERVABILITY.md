@@ -100,12 +100,12 @@ No command here stops or starts a VM. When the status says that a restart is nee
 A webhook sends the events of a project to an address of yours:
 
 ```sh
-metalhost webhook create-from-file --name builds --url https://hooks.example.com/metalhost \
+metalhost webhook create-from-file --name acme-builds --url https://hooks.example.com/metalhost \
   --event "compute.vm.*" --secret-file ./webhook.secret
 metalhost webhook list
-metalhost webhook deliveries builds
-metalhost webhook update builds --state PAUSED
-metalhost webhook delete builds
+metalhost webhook deliveries acme-builds
+metalhost webhook update acme-builds --state PAUSED
+metalhost webhook delete acme-builds
 ```
 
 `--event` can be repeated. `"*"` is every event. In `webhook update` it replaces all the current ones.
@@ -115,7 +115,7 @@ Your receiver uses the secret to check that an event came from Metalhost. `webho
 Give the webhook a new secret:
 
 ```sh
-metalhost webhook rotate builds --overlap-seconds 3600 --secret-file ./webhook-new.secret
+metalhost webhook rotate acme-builds --overlap-seconds 3600 --secret-file ./webhook-new.secret
 ```
 
 For the length of the overlap, up to a day, the header `X-Metalhost-Signature-V2` carries a signature for each of the two secrets. `X-Metalhost-Signature` is still made with the old one. Without `--overlap-seconds` the old secret stops at once.

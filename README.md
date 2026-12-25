@@ -97,7 +97,7 @@ metalhost vm stop web-1 --wait
 metalhost vm delete web-1
 ```
 
-A VM needs an SSH key or a password: without one nobody can sign in to it. A firewall rule opens SSH to every address; `--allow-ssh=false` leaves it out. It is billed by the hour unless `--billing-mode` is a monthly one. Then the price of the whole term is shown and charged when the VM is created.
+A VM needs an SSH key or a password: without one nobody can sign in to it. A firewall rule opens SSH to every address, unless the VM is `--private-only`; `--allow-ssh=false` leaves it out. It is billed by the hour unless `--billing-mode` is a monthly one. Then the price of the whole term is shown and charged when the VM is created.
 
 `get`, `describe` and `delete` work the same for every kind:
 

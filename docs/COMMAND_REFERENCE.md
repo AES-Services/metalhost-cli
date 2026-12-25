@@ -44,7 +44,7 @@ vpc  public-ip  load-balancer  security-group
 
 - `vm`: `create`, `list`, `get`, `start`, `stop`, `restart`, `resize`, `clone`, `reimage`, `renew`, `autorenew`, `delete`, `metrics`, `console`.
   - `vm list --deleted` shows deleted VMs. `vm image list` shows the images for `--image`.
-  - `vm create` needs an SSH key or a password. `--password-stdin` keeps the password out of your shell history. SSH of a new VM is open to every address, unless you give `--allow-ssh=false`.
+  - `vm create` needs an SSH key or a password. `--password-stdin` keeps the password out of your shell history. SSH of a new VM is open to every address, unless you give `--allow-ssh=false` or `--private-only`.
   - `vm apply -f FILE` creates a VM from a manifest. A VM that is paid for in advance is bought once for each `metadata.name` in a project; see [Scripting](SCRIPTING.md#create-a-vm-from-a-manifest).
   - `vm resize` changes the vCPUs and RAM; a running VM restarts. A VM keeps its CPU class; to change that, back it up and restore the backup with `vm from-backup --cpu-class`. `vm quote-resize` shows the price first.
   - `vm autorenew NAME --enabled=true` or `--enabled=false` sets whether a monthly VM renews by itself.

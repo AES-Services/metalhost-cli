@@ -575,6 +575,7 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 			return typed, nil
 		}
 		if cc == nil {
+			apiEndpoint(cmd, opts)
 			var err error
 			if cc, err = loadCommandContext(opts); err != nil {
 				return "", err

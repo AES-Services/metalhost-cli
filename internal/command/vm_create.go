@@ -1,6 +1,7 @@
 package command
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -90,6 +91,9 @@ func publicIPGenerationNow(cmd *cobra.Command, cc *commandContext, name string) 
 		return 0, err
 	}
 	generation := resp.Msg.GetPublicIp().GetGeneration()
+	if generation < 1 {
+		return 0, refuse("nothing was sent: this address is not reserved, and only a reserved one can move to a new VM (`metalhost public-ip list` shows which are)")
+	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "Address generation %d (pass --public-ip-generation %d to retry this create).\n", generation, generation)
 	return generation, nil
 }
@@ -102,7 +106,7 @@ func createVM(cmd *cobra.Command, cc *commandContext, manifest *computev1.Virtua
 	}
 	resp, err := client.CreateVirtualMachine(cmd.Context(), backupRequest(&computev1.CreateVirtualMachineRequest{Manifest: manifest}, key))
 	if err != nil {
-		return vmCreateFailure(err, key)
+		return reservedAddressRetry(cmd, manifest, vmCreateFailure(err, key))
 	}
 	return writeCreatedVM(cmd, cc, client, resp.Msg, resp.Msg.GetOperation(), key)
 }
@@ -126,6 +130,26 @@ func vmCreateFailure(err error, key string) error {
 			"we do not know whether the VM was created (%s).\nRun the same command again with --idempotency-key %s; it will not create a second VM.", errorText(err), key)}
 	}
 	return err
+}
+
+// reservedAddressRetry adds the generation to what a failed create says about a retry, when the
+// command read it. The create that took the address has changed it, so the same command typed again
+// states another one, which the server refuses as another VM.
+func reservedAddressRetry(cmd *cobra.Command, manifest *computev1.VirtualMachineManifest, err error) error {
+	flag := cmd.Flags().Lookup("public-ip-generation")
+	generation := manifest.GetSpec().GetNetwork().GetExpectedPublicIpGeneration()
+	var failure *exitError
+	if flag == nil || flag.Changed || generation == 0 || !errors.As(err, &failure) {
+		return err
+	}
+	if failure.code == exitUnavailable {
+		failure.message += fmt.Sprintf("\nAdd --public-ip-generation %d as well: the address has another generation once the VM has it.", generation)
+	} else {
+		failure.message = "nothing new was created: this idempotency key belongs to an earlier create, and this command differs from it.\n" +
+			"To repeat that create, add the --public-ip-generation that it printed: the address has another generation since. `metalhost vm list` shows whether the VM exists.\n" +
+			"To create another VM, use another --idempotency-key."
+	}
+	return failure
 }
 
 // earlierVMCreate says that a key was answered with a create that has already ended, which a new

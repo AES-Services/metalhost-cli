@@ -104,7 +104,7 @@ To log in to the VM, give an SSH key (--ssh-key-name or --ssh-key) or a password
 
 SSH (TCP port 22) of a new VM is open to every address, by an ordinary firewall rule that you can
 delete. With --allow-ssh=false the VM starts without that rule, and "metalhost firewall create" opens
-the port for your own address.`, Example: examples(`
+the port for your own address. A VM with --private-only never has the rule.`, Example: examples(`
   metalhost vm create --vcpus 4 --ram-gib 16 --cpu-class cascadelake \
       --image ubuntu-24-04 --disk-size-gib 40 --ssh-key-name laptop
   metalhost catalog capacity    # the CPU classes
@@ -161,14 +161,18 @@ the port for your own address.`, Example: examples(`
 		if privateOnly && allowSSH && cmd.Flags().Changed("allow-ssh") {
 			return refuse("--allow-ssh cannot be combined with --private-only: nothing outside the private network reaches such a VM")
 		}
-		if publicIPName != "" && publicIPGeneration <= 0 {
-			if publicIPGeneration, err = publicIPGenerationNow(cmd, ctx, publicIPName); err != nil {
-				return err
-			}
+		readGeneration := publicIPName != "" && !cmd.Flags().Changed("public-ip-generation")
+		if publicIPName != "" && !readGeneration && publicIPGeneration < 1 {
+			return refuse("--public-ip-generation must be at least 1 (without it, the command reads the current one)")
 		}
 
 		if passwordStdin {
 			if password, err = passwordFrom(cmd.InOrStdin()); err != nil {
+				return err
+			}
+		}
+		if readGeneration {
+			if publicIPGeneration, err = publicIPGenerationNow(cmd, ctx, publicIPName); err != nil {
 				return err
 			}
 		}
@@ -292,8 +296,8 @@ A running VM is stopped, resized and started again, so it is offline for a short
 A VM that is paid for in advance can only grow until its term ends. The larger size is charged at
 once, for the rest of the term. The amount is shown first.
 
-A resize cannot move the VM to another CPU class. To change the class, back up the VM and restore the backup into
-a new VM:
+A resize cannot move the VM to another CPU class. To change the class, back up the VM and restore
+the backup into a new VM:
 
   metalhost vm backup create --vm NAME --display-name BACKUP_NAME
   metalhost vm from-backup --snapshot BACKUP --cpu-class CLASS --display-name NEW_NAME`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -313,7 +317,9 @@ a new VM:
 			if err != nil {
 				return err
 			}
-			cpuClass = vm.Msg.GetVirtualMachine().GetCpuClass()
+			if cpuClass = vm.Msg.GetVirtualMachine().GetCpuClass(); cpuClass == "" {
+				return refuse("nothing was sent: this VM does not say its CPU class. Give it with --cpu-class")
+			}
 		}
 		quote, err := client.QuoteVirtualMachineResize(cmd.Context(), connect.NewRequest(&computev1.QuoteVirtualMachineResizeRequest{Name: args[0], Vcpus: vcpus, RamGib: ramGib}))
 		if err != nil {
