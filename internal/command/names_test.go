@@ -187,13 +187,28 @@ func TestCompletionOfNames(t *testing.T) {
 		{[]string{"vpc", "delete", "tw"}, "twin-id\t1\n:4\n"},
 		{[]string{"vpc", "get", "projects/p/vpcs/2"}, "projects/p/vpcs/2\ttwin\n:4\n"},
 		{[]string{"vpc", "get", "web", ""}, ":4\n"},
+		{[]string{"vpc", "subnet", "create", "web", "--vpc", "w"}, "web\t1\n:4\n"},
+		{[]string{"vm", "create", "--install-iso", ""}, "installer.iso\nother.iso\n:4\n"},
+		{[]string{"vm", "create", "--install-iso", "baremetal-isos/orgs/acme/i"}, testISO + "\n:4\n"},
+		{[]string{"baremetal", "iso", "delete", "--object-key", "inst"}, "installer.iso\n:4\n"},
+		{[]string{"vm", "eject-iso", "w"}, "web-1\t1\n:4\n"},
 	} {
-		api := newFakeAPI(t, map[string][]string{"ListVpcs": {vpcList}})
+		api := newFakeAPI(t, map[string][]string{"ListVpcs": {vpcList}, "ListBareMetalISOs": {isoList}, "ListVirtualMachines": {`{"virtualMachines":[{"name":"virtual-machines/1","hostname":"web-1"}]}`}})
 		got := runCLI(t, "", append([]string{"__complete", "--endpoint", api.url, "--project", "projects/p"}, tc.args...)...)
 		if got.code != 0 || got.stdout != tc.want {
 			t.Errorf("%q: code %d, %q", tc.args, got.code, got.stdout)
 		}
 	}
+}
+
+// A project given to the command itself is where its names are looked for.
+func TestCompletionInTheProjectOfTheCommand(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"ListBareMetalISOs": {isoList}})
+	got := runCLI(t, "", "__complete", "--endpoint", api.url, "vm", "create", "--project", "organizations/acme/projects/other", "--install-iso", "inst")
+	if got.code != 0 || got.stdout != "installer.iso\n:4\n" {
+		t.Fatalf("code %d, %q", got.code, got.stdout)
+	}
+	requireText(t, "the request", api.only(t, "ListBareMetalISOs").body, `"projectName":"organizations/acme/projects/other"`)
 }
 
 func TestVersionAsJSON(t *testing.T) {

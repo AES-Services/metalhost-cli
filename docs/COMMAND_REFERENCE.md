@@ -42,9 +42,10 @@ vpc  public-ip  load-balancer  security-group
 
 ## VMs and storage
 
-- `vm`: `create`, `list`, `get`, `start`, `stop`, `restart`, `resize`, `clone`, `reimage`, `renew`, `autorenew`, `delete`, `metrics`, `console`.
+- `vm`: `create`, `list`, `get`, `start`, `stop`, `restart`, `resize`, `clone`, `reimage`, `renew`, `autorenew`, `eject-iso`, `delete`, `metrics`, `console`.
   - `vm list --deleted` shows deleted VMs. `vm image list` shows the images for `--image`.
   - `vm create` needs an SSH key or a password. `--password-stdin` keeps the password out of your shell history. SSH of a new VM is open to every address, unless you give `--allow-ssh=false` or `--private-only`.
+  - `vm create --install-iso` starts the VM from an ISO of your library, by its file name or object key, so that you install the system yourself. `vm eject-iso NAME` takes the ISO out again, for good. See [Install a VM from an ISO](../README.md#install-a-vm-from-an-iso).
   - `vm apply -f FILE` creates a VM from a manifest. A VM that is paid for in advance is bought once for each `metadata.name` in a project; see [Scripting](SCRIPTING.md#create-a-vm-from-a-manifest).
   - `vm resize` changes the vCPUs and RAM; a running VM restarts. A VM keeps its CPU class; to change that, back it up and restore the backup with `vm from-backup --cpu-class`. `vm quote-resize` shows the price first.
   - `vm autorenew NAME --enabled=true` or `--enabled=false` sets whether a monthly VM renews by itself.
@@ -54,7 +55,7 @@ vpc  public-ip  load-balancer  security-group
 - `disk`: `create`, `list`, `get`, `attach`, `detach`, `resize`, `quote-resize`, `update`, `delete`, and `backup`. A disk can only grow.
 - `file-share`: NFS shares: `create`, `list`, `get`, `delete`.
 - `storage`: `backup-schedule` for automatic backups, and the `disk` and `file-share` commands again.
-- `catalog`: `capacity` (CPU classes, GPUs and what is free), `pricing quote` (what a VM costs, `--gpu-model` and `--gpu-count` included), and `datacenter`.
+- `catalog`: `capacity` (CPU classes, GPUs and what is free), `pricing quote` (what a VM costs, `--gpu-model` and `--gpu-count` included), and `datacenter`. `datacenter list` also shows where a VM can be installed from an ISO.
 
 ## Networking
 
@@ -77,7 +78,8 @@ vpc  public-ip  load-balancer  security-group
 - Operate: `list`, `get`, `power`, `reinstall`, `console`, and `inventory`, the published fleet.
   - `power --action off` cuts the power at once and does not ask. For a clean shutdown, sign in to the server and run `sudo poweroff`.
   - `reinstall` keeps the settings you leave out, and a stored setup script runs again. Give another one with `--user-data TEXT` or `--user-data-file FILE`, or delete it with `--remove-user-data`.
-  - `rescue`, `boot-device` and `iso` are refused on servers installed from the catalog.
+  - `iso`: the library of install ISOs, for VMs and servers (`list`, `from-url`, `upload-url`, `delete`), and the ISO mounted on a server (`attach`, `detach`, `status`).
+  - `rescue`, `boot-device` and `iso attach` are refused on servers installed from the catalog.
 - `offers`, `quote` and `order --host` leased one named host. They are no longer available and exit with status 2.
 
 ## Monitoring and webhooks

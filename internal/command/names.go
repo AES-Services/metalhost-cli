@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"sort"
@@ -36,6 +37,7 @@ var nameKinds = map[string]nameKind{
 	"vm-snapshot":     {title: "VM backup", see: "vm snapshot list", service: "aes.compute.v1.ComputeService", list: "ListVmSnapshots", scope: "project_name"},
 	"ssh-key":         {title: "SSH key", see: "vm ssh-key list", service: "aes.compute.v1.SSHKeysService", list: "ListSSHKeys", scope: "project_name"},
 	"disk":            {title: "disk", see: "disk list", service: "aes.storage.v1.StorageService", list: "ListDisks", scope: "project_name"},
+	"iso":             {title: "ISO", see: "baremetal iso list", service: "aes.baremetal.v1.BareMetalService", list: "ListBareMetalISOs", scope: "project_name"},
 	"disk-backup":     {title: "disk backup", see: "disk backup list", service: "aes.storage.v1.StorageService", list: "ListSnapshots", scope: "project_name"},
 	"backup-schedule": {title: "backup schedule", see: "storage backup-schedule list", service: "aes.storage.v1.StorageService", list: "ListSnapshotSchedules", scope: "project_name"},
 	"file-share":      {title: "file share", see: "file-share list", service: "aes.storage.v1.StorageService", list: "ListFileShares", scope: "project_name"},
@@ -248,11 +250,9 @@ func eachListed(cmd *cobra.Command, cc *commandContext, kind nameKind, scope lis
 }
 
 // ownName is what identifies a resource: its name, or its ID where it has no name, as an alert rule.
+// An ISO has neither, but an object key that ends in its file name.
 func ownName(item protoreflect.Message) string {
-	if name := stringSubField(item, "name"); name != "" {
-		return name
-	}
-	return stringSubField(item, "id")
+	return cmp.Or(stringSubField(item, "name"), stringSubField(item, "id"), stringSubField(item, "object_key"))
 }
 
 // displayName is the name that a person gave a resource. An alert rule has it among its settings.
@@ -297,7 +297,7 @@ func lastPart(name string) string { return name[strings.LastIndex(name, "/")+1:]
 var namedArguments = map[string]string{
 	"vm get": "vm", "vm delete": "vm", "vm start": "vm", "vm stop": "vm", "vm restart": "vm",
 	"vm resize": "vm", "vm reimage": "vm", "vm console": "vm", "vm metrics": "vm",
-	"vm autorenew": "vm", "vm renew": "vm",
+	"vm autorenew": "vm", "vm renew": "vm", "vm eject-iso": "vm",
 	"vm snapshot get": "vm-snapshot", "vm snapshot delete": "vm-snapshot",
 	"vm ssh-key delete": "ssh-key",
 	"network delete":    "network", "firewall delete": "firewall-rule",
@@ -329,7 +329,9 @@ var flagsOfCommands = map[string]map[string]string{
 	"storage backup-schedule create":               {"target": "backup-target"},
 	"storage backup-schedule list":                 {"target": "backup-target"},
 	"firewall create":                              {"destination": "", "forward-public-ip": "public-ip"}, // a range of addresses
-	"vm create":                                    {"ssh-key-name": "ssh-key", "boot-disk-name": "disk"},
+	"vm create":                                    {"ssh-key-name": "ssh-key", "boot-disk-name": "disk", "install-iso": "iso"},
+	"baremetal iso attach":                         {"object-key": "iso"},
+	"baremetal iso delete":                         {"object-key": "iso"},
 	"vm from-backup":                               {"ssh-key-name": "ssh-key"},
 	"vm clone":                                     {"source": "vm"},
 	"vm quote-resize":                              {"name": "vm"},
@@ -372,6 +374,14 @@ var flagsOfCommands = map[string]map[string]string{
 	"monitoring guest install-collector":           {"name": "vm"},
 	"monitoring query":                             {"name": "vm"},
 	"monitoring destinations request-verification": {"name": "destination"},
+}
+
+// flagKind is the kind that a flag of a command names, or "" when it names no resource.
+func flagKind(path, flag string) string {
+	if kind, ok := flagsOfCommands[path][flag]; ok {
+		return kind
+	}
+	return namedFlags[flag]
 }
 
 // kindOfVerb maps the kinds of get, describe and delete to the kinds here.
@@ -489,6 +499,11 @@ func installNameLookup(root *cobra.Command, opts *rootOptions) {
 		if kind := argumentKindOf(cmd); kind != "" && cmd.ValidArgsFunction == nil {
 			cmd.ValidArgsFunction = completeNames(opts, kind)
 		}
+		cmd.Flags().VisitAll(func(f *pflag.Flag) {
+			if kind := flagKind(commandKey(cmd), f.Name); nameKinds[kind].list != "" {
+				_ = cmd.RegisterFlagCompletionFunc(f.Name, completeFlag(opts, kind)) // fails only for a flag that has one
+			}
+		})
 		run := cmd.RunE
 		if run == nil {
 			return
@@ -562,6 +577,19 @@ func argumentsOf(cmd *cobra.Command) cobra.PositionalArgs {
 	}
 }
 
+// typedContext is the context in which the names on a command line are looked up.
+func typedContext(cmd *cobra.Command, opts *rootOptions) (*commandContext, error) {
+	cc, err := loadCommandContext(opts)
+	if err != nil {
+		return nil, err
+	}
+	// Some commands have a --project of their own, which the program's --project does not see.
+	if f := cmd.Flags().Lookup("project"); f != nil && f.Changed {
+		cc.profile.Project = cc.projectName(f.Value.String())
+	}
+	return cc, nil
+}
+
 func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]string, error) {
 	path := commandKey(cmd)
 	if strings.HasPrefix(path, "profile ") {
@@ -577,12 +605,8 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 		if cc == nil {
 			apiEndpoint(cmd, opts)
 			var err error
-			if cc, err = loadCommandContext(opts); err != nil {
+			if cc, err = typedContext(cmd, opts); err != nil {
 				return "", err
-			}
-			// Some commands have a --project of their own, which the program's --project does not see.
-			if f := cmd.Flags().Lookup("project"); f != nil && f.Changed {
-				cc.profile.Project = cc.projectName(f.Value.String())
 			}
 		}
 		if kind == "project" {
@@ -600,10 +624,7 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 			}
 			continue
 		}
-		kind, ok := flagsOfCommands[path][flag.name]
-		if !ok {
-			kind = namedFlags[flag.name]
-		}
+		kind := flagKind(path, flag.name)
 		if kind == "" {
 			continue
 		}
