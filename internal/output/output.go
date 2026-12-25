@@ -1,12 +1,12 @@
 package output
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
 )
@@ -49,11 +49,16 @@ func writerFor(format string) (func(io.Writer, any) error, error) {
 
 func writeJSON(w io.Writer, value any) error {
 	if msg, ok := value.(proto.Message); ok {
-		b, err := protojson.MarshalOptions{Multiline: true, Indent: "  "}.Marshal(msg)
+		b, err := protoJSON(msg)
 		if err != nil {
 			return err
 		}
-		_, err = w.Write(append(b, '\n'))
+		var indented bytes.Buffer
+		if err := json.Indent(&indented, b, "", "  "); err != nil {
+			return err
+		}
+		indented.WriteByte('\n')
+		_, err = w.Write(indented.Bytes())
 		return err
 	}
 	enc := json.NewEncoder(w)
@@ -69,7 +74,7 @@ func writeYAML(w io.Writer, value any) error {
 		// Marshal to proto-JSON first, then re-decode into a generic structure so
 		// the YAML keeps proto field names and enum strings. yaml.v3 parses the
 		// JSON bytes (JSON is valid YAML) into the intermediate value.
-		b, err := protojson.Marshal(msg)
+		b, err := protoJSON(msg)
 		if err != nil {
 			return err
 		}

@@ -1,8 +1,10 @@
 package command
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,14 +22,17 @@ import (
 // contract; this is just yaml/json → the proto message → CreateVirtualMachine.
 func vmApplyCommand(opts *rootOptions) *cobra.Command {
 	var file, project, region, key string
+	var yes bool
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Create a VM from a declarative manifest file (-f vm.yaml)",
 		Long: "Create a VM from a VirtualMachineManifest (compute.metalhost.io/v1) in YAML or JSON.\n" +
-			"metadata.project and spec.region fall back to the active profile (or --project/--region) when omitted.\n\n" +
+			"The file holds one VM. --project and --region fill metadata.project and spec.region when the file leaves\n" +
+			"them out; after them comes the active profile. A flag that says something else than the file is refused.\n\n" +
 			"Each run creates another VM, unless the VM is paid for in advance (a monthly spec.billing.mode).\n" +
 			"Such a VM is bought once for each metadata.name in a project: applying the manifest again shows\n" +
-			"the first create. To buy another VM with the same name, pass a new --idempotency-key.\n\n" +
+			"the first create. To buy another VM with the same name, pass a new --idempotency-key.\n" +
+			"The price of the whole term is shown before it is charged.\n\n" +
 			"Example:\n  metalhost vm apply -f vm.yaml",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(file) == "" {
@@ -51,29 +56,42 @@ func vmApplyCommand(opts *rootOptions) *cobra.Command {
 			if manifest.Spec == nil {
 				manifest.Spec = &computev1.VirtualMachineSpec{}
 			}
-			// Fill project/region from --flag, then the active profile, when the manifest omits them.
-			if strings.TrimSpace(manifest.Metadata.GetProject()) == "" {
-				if p := cmp.Or(strings.TrimSpace(project), strings.TrimSpace(ctx.profile.Project)); p != "" {
-					manifest.Metadata.Project = p
-				}
+			if manifest.Metadata.Project, err = manifestScope("--project", "metadata.project", project, manifest.Metadata.GetProject(), ctx.profile.Project); err != nil {
+				return err
 			}
-			if strings.TrimSpace(manifest.Spec.GetRegion()) == "" {
-				if r := cmp.Or(strings.TrimSpace(region), strings.TrimSpace(ctx.profile.Region)); r != "" {
-					manifest.Spec.Region = r
-				}
+			if manifest.Spec.Region, err = manifestScope("--region", "spec.region", region, manifest.Spec.GetRegion(), ctx.profile.Region); err != nil {
+				return err
+			}
+			if boot := manifest.Spec.GetBoot(); cmp.Or(boot.GetImage(), boot.GetImageUrl(), boot.GetDiskName(), boot.GetInstallIso()) == "" {
+				return errNoBootSource("spec.boot in the manifest, for example boot: {image: ubuntu-24-04, disk_gib: 40}")
 			}
 			key, err := applyKey(cmd, manifest, strings.TrimSpace(key))
 			if err != nil {
+				return err
+			}
+			if err := approvePurchase(cmd, ctx, yes, manifest); err != nil {
 				return err
 			}
 			return createVM(cmd, ctx, manifest, key)
 		},
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "manifest file (YAML or JSON; '-' for stdin)")
-	cmd.Flags().StringVar(&project, "project", "", "override/fill metadata.project")
-	cmd.Flags().StringVar(&region, "region", "", "override/fill spec.region")
+	cmd.Flags().StringVar(&project, "project", "", "project of the VM, when the manifest does not say it")
+	cmd.Flags().StringVar(&region, "region", "", "datacenter of the VM, when the manifest does not say it")
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "key of this create: a run with a key used before creates nothing new (default for a VM paid for in advance: from metadata.name)")
+	cmd.Flags().BoolVar(&yes, "yes", false, "pay for a monthly VM without asking")
 	return cmd
+}
+
+// manifestScope is where the VM is created: what the manifest says, else the flag, else the profile.
+// A flag that differs from the manifest is refused: either could be the mistake, and the VM would be
+// made and billed in the wrong place.
+func manifestScope(flag, field, given, inManifest, inProfile string) (string, error) {
+	given, inManifest = strings.TrimSpace(given), strings.TrimSpace(inManifest)
+	if given != "" && inManifest != "" && given != inManifest {
+		return "", refuse("nothing was sent: %s says %s, but %s in the manifest says %s. Change one of them", flag, given, field, inManifest)
+	}
+	return cmp.Or(inManifest, given, strings.TrimSpace(inProfile)), nil
 }
 
 // readManifestInput reads the manifest from a path, or stdin when path is "-".
@@ -91,9 +109,9 @@ func readManifestInput(path string) ([]byte, error) {
 // parseVMManifest decodes a YAML or JSON VirtualMachineManifest. YAML is converted to JSON and fed
 // to protojson so proto field semantics (enum names, camelCase json names) apply uniformly.
 func parseVMManifest(data []byte) (*computev1.VirtualMachineManifest, error) {
-	var raw any
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("parse manifest: %w", err)
+	raw, err := onlyDocument(data)
+	if err != nil {
+		return nil, err
 	}
 	j, err := json.Marshal(raw)
 	if err != nil {
@@ -104,4 +122,30 @@ func parseVMManifest(data []byte) (*computev1.VirtualMachineManifest, error) {
 		return nil, fmt.Errorf("parse manifest: %w", err)
 	}
 	return &m, nil
+}
+
+// onlyDocument reads the one YAML document of a file. A second one would be left out without a word,
+// and its VM never created.
+func onlyDocument(data []byte) (any, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	var first any
+	for {
+		var document any
+		if err := decoder.Decode(&document); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("parse manifest: %w", err)
+		}
+		switch {
+		case document == nil:
+		case first != nil:
+			return nil, refuse("nothing was sent: the file holds more than one document. Give each VM a file of its own")
+		default:
+			first = document
+		}
+	}
+	if first == nil {
+		return nil, refuse("nothing was sent: the manifest is empty")
+	}
+	return first, nil
 }

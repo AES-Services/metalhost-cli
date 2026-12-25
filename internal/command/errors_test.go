@@ -19,7 +19,7 @@ func TestHandleErrorMapsConnectCodes(t *testing.T) {
 		{connect.CodeUnauthenticated, 4, "auth login"},
 		{connect.CodePermissionDenied, 3, "permission"},
 		{connect.CodeNotFound, 5, "not found"},
-		{connect.CodeUnavailable, 6, "unreachable"},
+		{connect.CodeUnavailable, 6, "could not be reached"},
 		{connect.CodeAlreadyExists, 9, "already exists"},
 		{connect.CodeInvalidArgument, 2, "rejected"},
 	}
@@ -61,7 +61,7 @@ func TestHandleErrorOfACommandThatKnowsBetter(t *testing.T) {
 		t.Fatalf("exit = %d, want 6", got)
 	}
 	// The general advice for an unavailable server is to check the endpoint and try again.
-	if !strings.Contains(buf.String(), "Error: look first") || strings.Contains(buf.String(), "unreachable") {
+	if !strings.Contains(buf.String(), "Error: look first") || strings.Contains(buf.String(), "could not be reached") {
 		t.Fatalf("output = %q", buf.String())
 	}
 	buf.Reset()

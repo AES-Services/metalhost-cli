@@ -1,10 +1,12 @@
 package command
 
 import (
+	"context"
 	"fmt"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
@@ -24,8 +26,8 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 		Example: examples(`
   metalhost disk list
   metalhost disk create --size-gib 100 --region datacenters/us-dal-1 --display-name data
-  metalhost disk attach projects/p/disks/data --vm projects/p/virtual-machines/web-1
-  metalhost disk resize projects/p/disks/data --size-gib 200`),
+  metalhost disk attach projects/p/disks/ID --vm virtual-machines/ID
+  metalhost disk resize projects/p/disks/ID --size-gib 200`),
 	}
 	var pages pageFlags
 	var project string
@@ -86,6 +88,7 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		key := retryKey(cmd, requestKey, "create")
 		resp, err := client.CreateDisk(cmd.Context(), backupRequest(&storagev1.CreateDiskRequest{
 			Parent: projectName,
 			DiskId: diskID,
@@ -100,19 +103,26 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 			},
 			FromImageUrl: fromImageURL,
 			FromSnapshot: fromSnapshot,
-		}, requestKey))
+		}, key))
 		if err != nil {
-			return err
+			return unknownWithKey(err, "the disk was created", key)
 		}
-		return ctx.write(resp.Msg)
+		return ctx.writeWhenReady(cmd, resp.Msg, diskReadiness(resp.Msg.GetDisk()), "the disk", "disk get",
+			func(c context.Context, name string) (proto.Message, readiness, error) {
+				resp, err := client.GetDisk(c, connect.NewRequest(&storagev1.GetDiskRequest{Name: name}))
+				if err != nil {
+					return nil, readiness{}, err
+				}
+				return resp.Msg, diskReadiness(resp.Msg.GetDisk()), nil
+			})
 	}}
 	create.Flags().StringVar(&createProject, "project", "", "project")
 	create.Flags().StringVar(&region, "region", "", "datacenter, e.g. datacenters/us-dal-1")
 	create.Flags().Int32Var(&size, "size-gib", 0, "size GiB (1-1024)")
 	create.Flags().StringVar(&class, "class", "nvme", "storage class (currently only 'nvme')")
 	create.Flags().StringVar(&displayName, "display-name", "", "display name")
-	create.Flags().StringVar(&networkName, "network", "", "tenant network resource name (defaults to project's default Network)")
-	create.Flags().StringVar(&fromImageURL, "from-image-url", "", "hydrate the disk from a streamable raw image URL (CDI imports during PROVISIONING)")
+	create.Flags().StringVar(&networkName, "network", "", "network the disk is used in (default: the project's default network)")
+	create.Flags().StringVar(&fromImageURL, "from-image-url", "", "address of a raw disk image to fill the disk with")
 	create.Flags().StringVar(&fromSnapshot, "from-backup", "", "restore a single-disk backup into a new, separately billed disk")
 	create.Flags().StringVar(&diskID, "id", "", "client-chosen disk ID; reuse it when retrying a restore")
 	create.Flags().StringVar(&requestKey, "idempotency-key", "", "reuse this key for retries of the same request")
@@ -144,7 +154,11 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 	cmd.AddCommand(diskDelete)
 
 	var resizeSize int32
-	resize := &cobra.Command{Use: "resize NAME", Short: "Resize a disk", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var resizeYes bool
+	resize := &cobra.Command{Use: "resize NAME", Short: "Make a disk larger", Long: `Make a disk larger. A disk cannot be made smaller. Enlarge the file system in the VM afterwards.
+
+The boot disk of a VM that is paid for in advance is part of its term. The larger size is charged at
+once, for the rest of the term. The amount is shown first.`, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
@@ -153,13 +167,26 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		resp, err := client.ResizeDisk(cmd.Context(), connect.NewRequest(&storagev1.ResizeDiskRequest{DiskName: args[0], NewSizeGib: resizeSize}))
+		if resizeSize <= 0 {
+			return refuse("nothing was changed: say the new size with --size-gib")
+		}
+		quote, err := client.QuoteDiskResize(cmd.Context(), connect.NewRequest(&storagev1.QuoteDiskResizeRequest{DiskName: args[0], NewSizeGib: resizeSize}))
+		if err != nil {
+			err = withoutPrice(cmd, resizeYes, err)
+		} else {
+			err = approveUpgrade(cmd, resizeYes, quote.Msg.GetDueNowMinor(), quote.Msg.GetCurrency(), quote.Msg.GetTermEndUnix(), "")
+		}
 		if err != nil {
 			return err
+		}
+		resp, err := client.ResizeDisk(cmd.Context(), connect.NewRequest(&storagev1.ResizeDiskRequest{DiskName: args[0], NewSizeGib: resizeSize}))
+		if err != nil {
+			return unknownOr(err, "the disk was resized", "metalhost disk get "+args[0])
 		}
 		return ctx.write(resp.Msg)
 	}}
 	resize.Flags().Int32Var(&resizeSize, "size-gib", 0, "new size in GiB (must be > current size)")
+	resize.Flags().BoolVar(&resizeYes, "yes", false, "pay for the larger size without asking")
 	cmd.AddCommand(resize)
 
 	var attachVM string
@@ -211,6 +238,7 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 		// Resource-oriented update: the field mask names which mutable fields to write, and the
 		// value comes off the embedded disk. clear-labels/clear-annotations map to naming the
 		// field in the mask with an empty map (replace-not-merge semantics).
+		// An update that names no field would clear all of them.
 		disk := &storagev1.Disk{Name: args[0]}
 		var paths []string
 		if cmd.Flags().Changed("display-name") {
@@ -222,6 +250,9 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 		}
 		if clearAnnotations {
 			paths = append(paths, "annotations")
+		}
+		if len(paths) == 0 {
+			return refuse("nothing was changed: say what to change, with --display-name, --clear-labels or --clear-annotations")
 		}
 		req := &storagev1.UpdateDiskRequest{Disk: disk, UpdateMask: &fieldmaskpb.FieldMask{Paths: paths}}
 		resp, err := client.UpdateDisk(cmd.Context(), connect.NewRequest(req))
@@ -241,7 +272,7 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 }
 
 func newFileShareCommand(opts *rootOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "file-share", Aliases: []string{"file-shares"}, Short: "Manage file shares (CephFS + NFSv4)"}
+	cmd := &cobra.Command{Use: "file-share", Aliases: []string{"file-shares"}, Short: "Manage file shares (NFS)"}
 	var pages pageFlags
 	var project string
 	list := &cobra.Command{Use: "list", Short: "List file shares", RunE: func(cmd *cobra.Command, _ []string) error {
@@ -266,7 +297,10 @@ func newFileShareCommand(opts *rootOptions) *cobra.Command {
 	var createProject, createDC, createClass, createDisplay string
 	var createSize int32
 	var fsLabelPairs, fsAnnotationPairs []string
-	create := &cobra.Command{Use: "create", Short: "Create a CephFS-backed file share", RunE: func(cmd *cobra.Command, _ []string) error {
+	create := &cobra.Command{Use: "create", Short: "Create a file share", Long: `Create a file share that the VMs of a project can mount over NFS.
+
+A file share is offered only where the project has a single network in the datacenter and that
+network is not a VPC. Anywhere else the request is refused.`, RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
@@ -292,9 +326,19 @@ func newFileShareCommand(opts *rootOptions) *cobra.Command {
 			Annotations:    stringMapFromPairs(fsAnnotationPairs),
 		}))
 		if err != nil {
-			return err
+			return unknownOr(err, "the file share was created", "metalhost file-share list")
 		}
-		return ctx.write(resp.Msg)
+		if resp.Msg.GetOperationName() != "" {
+			return ctx.write(resp.Msg)
+		}
+		return ctx.writeWhenReady(cmd, resp.Msg, fileShareReadiness(resp.Msg.GetFileShare()), "the file share", "file-share get --name",
+			func(c context.Context, name string) (proto.Message, readiness, error) {
+				resp, err := client.GetFileShare(c, connect.NewRequest(&storagev1.GetFileShareRequest{Name: name}))
+				if err != nil {
+					return nil, readiness{}, err
+				}
+				return resp.Msg, fileShareReadiness(resp.Msg.GetFileShare()), nil
+			})
 	}}
 	create.Flags().StringVar(&createProject, "project", "", "project (defaults to active project)")
 	create.Flags().StringVar(&createDC, "datacenter", "", "datacenter (defaults to profile region)")
@@ -329,4 +373,12 @@ func newFileShareCommand(opts *rootOptions) *cobra.Command {
 
 	attachNameCompleter(cmd, fileShareNameCompleter(opts))
 	return cmd
+}
+
+func diskReadiness(d *storagev1.Disk) readiness {
+	return readiness{name: d.GetName(), state: d.GetState(), reason: d.GetStateMessage()}
+}
+
+func fileShareReadiness(s *storagev1.FileShare) readiness {
+	return readiness{name: s.GetName(), state: s.GetState()}
 }

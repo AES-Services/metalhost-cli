@@ -146,7 +146,7 @@ func hintForCode(code connect.Code) string {
 	case connect.CodeNotFound:
 		return "Resource not found — confirm the name (try the matching `list` command)."
 	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
-		return "The API was unreachable — check your --endpoint and network, then retry."
+		return "The API could not be reached. Check your network and --endpoint. If the command changes something, look whether it went through before you run it again."
 	case connect.CodeAlreadyExists:
 		return "A resource with that name already exists."
 	case connect.CodeInvalidArgument, connect.CodeFailedPrecondition:

@@ -238,7 +238,8 @@ var namedArguments = map[string]string{
 // flagsOfCommands.
 var namedFlags = map[string]string{
 	"vm": "vm", "vpc": "vpc", "subnet": "subnet", "network": "network", "security-group": "security-group",
-	"public-ip": "public-ip", "disk": "disk", "from-backup": "disk-backup", "snapshot": "vm-snapshot",
+	"public-ip": "public-ip", "replacement-public-ip": "public-ip", "load-balancer": "load-balancer",
+	"service-account": "service-account", "destination": "destination", "disk": "disk", "from-backup": "disk-backup", "snapshot": "vm-snapshot",
 	"billing-account": "billing-account", "wallet": "wallet",
 	"region": "datacenter", "datacenter": "datacenter", "org": "organization", "project": "project",
 }
@@ -303,6 +304,23 @@ func commandKey(cmd *cobra.Command) string {
 	return path
 }
 
+// argumentKindOf is the kind of the first argument of a command. For a request command it is the
+// kind of the flag that the argument stands for.
+func argumentKindOf(cmd *cobra.Command) string {
+	path := commandKey(cmd)
+	if field := cmd.Annotations["rpc-argument"]; field != "" {
+		flag := strings.ReplaceAll(field, "_", "-")
+		if name, ok := requestFlagNames[field]; ok {
+			flag = name
+		}
+		if kind := flagsOfCommands[path][flag]; kind != "" {
+			return kind
+		}
+		return namedFlags[flag]
+	}
+	return argumentKind(path)
+}
+
 func argumentKind(path string) string {
 	if kind, ok := namedArguments[path]; ok {
 		return kind
@@ -343,7 +361,7 @@ func (f stringFlag) replace(fn func(string) (string, error)) error {
 }
 
 func setStringFlags(cmd *cobra.Command) (flags []stringFlag) {
-	cmd.LocalNonPersistentFlags().Visit(func(f *pflag.Flag) {
+	cmd.Flags().Visit(func(f *pflag.Flag) {
 		switch f.Value.Type() {
 		case "string", "stringSlice", "stringArray":
 			flags = append(flags, stringFlag{name: f.Name, value: f.Value})
@@ -352,19 +370,43 @@ func setStringFlags(cmd *cobra.Command) (flags []stringFlag) {
 	return flags
 }
 
-// installNameLookup lets every command in the tree take names as the tables show them. It runs
-// before the command itself, so the command, its question and its messages see whole names only.
+// checkPairs refuses a label or annotation that is not KEY=VALUE, which would be dropped otherwise.
+func checkPairs(f stringFlag) error {
+	list, ok := f.value.(pflag.SliceValue)
+	if !ok {
+		return nil
+	}
+	for _, pair := range list.GetSlice() {
+		if key, _, ok := strings.Cut(pair, "="); !ok || strings.TrimSpace(key) == "" {
+			return refuse("--%s: %q is not KEY=VALUE. A comma begins the next one; a value with a comma in it needs quotes of its own: --%s '\"note=a, b\"'", f.name, pair, f.name)
+		}
+	}
+	return nil
+}
+
+// installNameLookup prepares every command in the tree. A command takes names as the tables show
+// them: the lookup runs before the command itself, so the command, its question and its messages see
+// whole names only. And no command ignores a word that it does not know.
 func installNameLookup(root *cobra.Command, opts *rootOptions) {
 	var walk func(*cobra.Command)
 	walk = func(cmd *cobra.Command) {
 		for _, sub := range cmd.Commands() {
 			walk(sub)
 		}
+		if cmd == root {
+			return // cobra itself refuses an unknown word there
+		}
+		if !cmd.Runnable() && cmd.HasSubCommands() {
+			refuseUnknownSubcommand(cmd)
+			return
+		}
+		cmd.Args = argumentsOf(cmd)
 		run := cmd.RunE
 		if run == nil {
 			return
 		}
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			opts.ctx, opts.stderr = cmd.Context(), cmd.ErrOrStderr()
 			args, err := resolveTyped(cmd, opts, args)
 			if err != nil {
 				return err
@@ -373,6 +415,47 @@ func installNameLookup(root *cobra.Command, opts *rootOptions) {
 		}
 	}
 	walk(root)
+}
+
+// refuseUnknownSubcommand makes a group fail on a word that is none of its commands. Without it,
+// `vm stopp web-1` prints help and succeeds, and a script goes on as if the VM had stopped.
+func refuseUnknownSubcommand(group *cobra.Command) {
+	group.DisableFlagsInUseLine = true
+	group.Args = cobra.ArbitraryArgs
+	group.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return cmd.Help()
+		}
+		message := fmt.Sprintf("`%s` has no command %q", cmd.CommandPath(), args[0])
+		if cmd.SuggestionsMinimumDistance <= 0 {
+			cmd.SuggestionsMinimumDistance = 2
+		}
+		if close := cmd.SuggestionsFor(args[0]); len(close) > 0 {
+			message += ". Did you mean " + strings.Join(close, " or ") + "?"
+		}
+		return refuse("%s\n`%s --help` lists them.", message, cmd.CommandPath())
+	}
+}
+
+// argumentsOf checks the words after a command, and refuses extra ones where the command takes none.
+func argumentsOf(cmd *cobra.Command) cobra.PositionalArgs {
+	check := cmd.Args
+	if check == nil {
+		check = cobra.NoArgs
+		if strings.ContainsAny(cmd.Use, " ") {
+			check = cobra.ArbitraryArgs
+		}
+	}
+	return func(cmd *cobra.Command, args []string) error {
+		if check(cmd, args) == nil {
+			return nil
+		}
+		usage := strings.TrimSuffix(cmd.UseLine(), " [flags]")
+		if len(args) > 0 && !strings.Contains(cmd.Use, " ") {
+			return refuse("`%s` takes no name or other word: %q", cmd.CommandPath(), args[0])
+		}
+		return refuse("usage: %s", usage)
+	}
 }
 
 func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]string, error) {
@@ -394,6 +477,12 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 		return resolveName(cmd, cc, kind, typed)
 	}
 	for _, flag := range setStringFlags(cmd) {
+		if flag.name == "label" || flag.name == "annotation" {
+			if err := checkPairs(flag); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		kind := flagsOfCommands[path][flag.name]
 		if kind == "" {
 			kind = namedFlags[flag.name]
@@ -405,7 +494,16 @@ func resolveTyped(cmd *cobra.Command, opts *rootOptions, args []string) ([]strin
 			return nil, err
 		}
 	}
-	if kind := argumentKind(path); kind != "" && len(args) > 0 {
+	if generic := map[string]bool{"get": true, "describe": true, "delete": true}; generic[path] && len(args) == 2 {
+		if h, ok := lookupResource(args[0]); ok {
+			name, err := resolve(kindOfVerb(h.kind), args[1])
+			if err != nil {
+				return nil, err
+			}
+			return []string{args[0], name}, nil
+		}
+	}
+	if kind := argumentKindOf(cmd); kind != "" && len(args) > 0 {
 		name, err := resolve(kind, args[0])
 		if err != nil {
 			return nil, err

@@ -80,7 +80,11 @@ func TestWaitForAnOperationThatIsOnlyNamed(t *testing.T) {
 				args = append(args, "--wait")
 			}
 			got := runCLI(t, `{"subnet_name":"projects/p/vpcs/v/subnets/s","request_id":"11111111-1111-4111-8111-111111111111"}`, args...)
-			if got.code != 0 || api.reads != tc.reads || !strings.Contains(got.stdout, tc.want) || tc.not != "" && strings.Contains(got.stdout, tc.not) {
+			wantCode := 0
+			if tc.wait && tc.end == failed {
+				wantCode = exitGeneric
+			}
+			if got.code != wantCode || api.reads != tc.reads || !strings.Contains(got.stdout, tc.want) || tc.not != "" && strings.Contains(got.stdout, tc.not) {
 				t.Fatalf("exit %d, %d reads of the operation, want %d:\n%s%s", got.code, api.reads, tc.reads, got.stdout, got.stderr)
 			}
 		})

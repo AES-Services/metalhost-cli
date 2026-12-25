@@ -85,7 +85,7 @@ func TestScopedKeySecretUsesPrivateFileNotConsole(t *testing.T) {
 func TestMonitoringMutationRequiresExplicitRequest(t *testing.T) {
 	c := NewRootCommand()
 	c.SetArgs([]string{"monitoring", "rules", "save"})
-	if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "--file is required") {
+	if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "give the request as JSON with --file") {
 		t.Fatalf("unsafe empty mutation: %v", err)
 	}
 }

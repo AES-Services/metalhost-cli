@@ -3,7 +3,9 @@ package output
 import (
 	"fmt"
 	"io"
+	"math/big"
 	"os"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -37,7 +39,7 @@ func renderTable(w io.Writer, value any) error {
 		_, err := fmt.Fprintln(w, value)
 		return err
 	}
-	m := msg.ProtoReflect()
+	m := unwrapResource(msg.ProtoReflect())
 	color := colorEnabled(w)
 
 	// A resource (an order and its lines), and a response that bundles a primary resource
@@ -52,6 +54,20 @@ func renderTable(w io.Writer, value any) error {
 		return renderList(w, m, listFD, color)
 	}
 	return renderRecord(w, m, color)
+}
+
+// unwrapResource returns the resource of a response that holds nothing else, so that a security
+// group reads the same, rules included, whichever command printed it.
+func unwrapResource(m protoreflect.Message) protoreflect.Message {
+	fields := m.Descriptor().Fields()
+	if isResource(m) || fields.Len() != 1 {
+		return m
+	}
+	fd := fields.Get(0)
+	if fd.Kind() != protoreflect.MessageKind || fd.IsList() || fd.IsMap() || !m.Has(fd) {
+		return m
+	}
+	return m.Get(fd).Message()
 }
 
 // isResource reports whether m is a resource itself rather than an RPC's response envelope. Only a
@@ -94,7 +110,7 @@ func renderComposite(w io.Writer, m protoreflect.Message, subs []protoreflect.Fi
 	fields := m.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
-		if !m.Has(fd) {
+		if !shown(m, fd) {
 			continue
 		}
 		if fd.IsList() && fd.Kind() == protoreflect.MessageKind {
@@ -212,11 +228,47 @@ func renderItemsTable(w io.Writer, itemDesc protoreflect.MessageDescriptor, list
 		rows = append(rows, row)
 	}
 
+	cols, rows = dropEmptyColumns(cols, rows)
 	headers := make([]string, len(cols))
 	for i, col := range cols {
 		headers[i] = col.header()
 	}
 	return writeColumns(w, headers, rows, stateColumnIndex(cols), color)
+}
+
+// dropEmptyColumns leaves out the columns that say nothing about any row, such as the GPU of VMs
+// without one. The first column always stays.
+func dropEmptyColumns(cols []column, rows [][]string) ([]column, [][]string) {
+	var keep []int
+	for c := range cols {
+		for _, row := range rows {
+			if c == 0 || row[c] != "" {
+				keep = append(keep, c)
+				break
+			}
+		}
+	}
+	if len(keep) == len(cols) {
+		return cols, rows
+	}
+	keptCols := make([]column, len(keep))
+	keptRows := make([][]string, len(rows))
+	for i, c := range keep {
+		keptCols[i] = cols[c]
+		for r, row := range rows {
+			keptRows[r] = append(keptRows[r], row[c])
+		}
+	}
+	return keptCols, keptRows
+}
+
+// defaultText is what a field of a list means when the API leaves it out.
+var defaultText = map[protoreflect.FullName]string{
+	"aes.network.v1.FirewallRule.action":      "allow",
+	"aes.network.v1.FirewallRule.sources":     "any",
+	"aes.network.v1.SecurityGroupRule.action": "allow",
+	"aes.network.v1.SecurityGroupRule.port":   "all",
+	"aes.network.v1.FirewallRule.direction":   "ingress",
 }
 
 // renderRecord prints a single resource as aligned key: value lines, recursing
@@ -252,7 +304,7 @@ func flatten(m protoreflect.Message, prefix string) [][2]string {
 	fields := m.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
-		if !m.Has(fd) {
+		if !shown(m, fd) {
 			continue
 		}
 		out = append(out, flattenField(m, fd, prefix)...)
@@ -260,15 +312,59 @@ func flatten(m protoreflect.Message, prefix string) [][2]string {
 	return out
 }
 
+// shown reports whether a record has a line for the field. An empty wallet and a switch that is off
+// are answers, not missing values, so they are shown although the API leaves them out.
+func shown(m protoreflect.Message, fd protoreflect.FieldDescriptor) bool {
+	if hiddenFields[fd.FullName()] {
+		return false
+	}
+	return m.Has(fd) || zeroMatters(fd) && !hasSibling(m, fd, "_decimal")
+}
+
+// zeroMatters reports whether the zero value of a field says something: no money, or switched off.
+func zeroMatters(fd protoreflect.FieldDescriptor) bool {
+	if fd.HasPresence() || fd.IsList() || fd.IsMap() {
+		return false
+	}
+	name := string(fd.Name())
+	if fd.Kind() == protoreflect.BoolKind {
+		return switches[name]
+	}
+	return fd.Kind() == protoreflect.Int64Kind && strings.HasSuffix(name, "_minor")
+}
+
+// hasSibling reports whether the message holds the same value under a longer name, as
+// hourly_minor_decimal beside hourly_minor.
+func hasSibling(m protoreflect.Message, fd protoreflect.FieldDescriptor, suffix string) bool {
+	sibling := m.Descriptor().Fields().ByName(fd.Name() + protoreflect.Name(suffix))
+	return sibling != nil && m.Has(sibling)
+}
+
+// switches are the yes/no fields that are worth a line when they are off.
+var switches = map[string]bool{
+	"enabled": true, "autorenew": true, "allow_ipv6_internet": true, "allow_outbound_internet": true,
+	"main": true, "reserved": true, "mfa_enrolled": true, "require_mfa": true,
+}
+
+// hiddenFields are of no use to a reader of the table. JSON and YAML have them.
+var hiddenFields = map[protoreflect.FullName]bool{
+	"aes.ops.v1.Operation.temporal_workflow_id": true,
+	"aes.ops.v1.Operation.temporal_run_id":      true,
+	"aes.ops.v1.Operation.retry_limit":          true,
+	"aes.ops.v1.Operation.retry_count_used":     true,
+}
+
 // flattenField flattens a single (set) field into key/value pairs, recursing one level into
 // singular messages with dotted keys.
 func flattenField(m protoreflect.Message, fd protoreflect.FieldDescriptor, prefix string) [][2]string {
-	key := prefix + jsonName(fd)
+	key := prefix + recordKey(fd)
 	switch {
 	case fd.IsList():
-		return [][2]string{{key, fmt.Sprintf("[%d item(s)]", m.Get(fd).List().Len())}}
+		return [][2]string{{key, listText(fd, m.Get(fd).List(), -1)}}
 	case fd.IsMap():
-		return [][2]string{{key, fmt.Sprintf("{%d entr(ies)}", m.Get(fd).Map().Len())}}
+		return mapPairs(key, fd, m.Get(fd).Map())
+	case m.Has(fd) && strings.HasSuffix(string(fd.Name()), "_minor") && hasSibling(m, fd, "_decimal"):
+		return nil // the exact amount has a line of its own
 	case fd.Kind() == protoreflect.MessageKind && fd.Message().FullName() == "google.protobuf.Timestamp":
 		return [][2]string{{key, formatTimestamp(m.Get(fd).Message())}}
 	case fd.Kind() == protoreflect.MessageKind:
@@ -278,13 +374,218 @@ func flattenField(m protoreflect.Message, fd protoreflect.FieldDescriptor, prefi
 	}
 }
 
+// recordKey names a line of a record. Amounts and times are shown for people, so their names do not
+// carry the unit of the API: balance for balance_minor, createTime for create_time_unix.
+func recordKey(fd protoreflect.FieldDescriptor) string {
+	key := jsonName(fd)
+	switch name := string(fd.Name()); {
+	case isExactMoney(fd):
+		return strings.TrimSuffix(key, "MinorDecimal")
+	case strings.HasSuffix(name, "_minor"):
+		return strings.TrimSuffix(key, "Minor")
+	case isTimeField(fd):
+		return strings.TrimSuffix(key, "Unix")
+	}
+	return key
+}
+
+// mapPairs is one line per entry, sorted: labels.env for the label env.
+func mapPairs(key string, fd protoreflect.FieldDescriptor, entries protoreflect.Map) [][2]string {
+	var pairs [][2]string
+	entries.Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
+		// The dashboard's wording for an operation, not facts about it.
+		if fd.FullName() == "aes.ops.v1.Operation.metadata" && strings.HasPrefix(k.String(), "presentation_") {
+			return true
+		}
+		text := "{…}"
+		if fd.MapValue().Kind() != protoreflect.MessageKind {
+			text = formatScalar(fd.MapValue(), v)
+		}
+		pairs = append(pairs, [2]string{key + "." + k.String(), text})
+		return true
+	})
+	sort.Slice(pairs, func(i, j int) bool { return pairs[i][0] < pairs[j][0] })
+	return pairs
+}
+
+// listText is a repeated field on one line, at most limit entries of it when limit is not negative.
+func listText(fd protoreflect.FieldDescriptor, list protoreflect.List, limit int) string {
+	message := fd.Kind() == protoreflect.MessageKind
+	var entry func(protoreflect.Message) string
+	if message {
+		if entry = entryTexts[fd.Message().FullName()]; entry == nil {
+			return fmt.Sprint(list.Len())
+		}
+	}
+	var texts []string
+	for i := 0; i < list.Len(); i++ {
+		if limit >= 0 && i == limit {
+			texts = append(texts, fmt.Sprintf("+%d more", list.Len()-limit))
+			break
+		}
+		if message {
+			texts = append(texts, entry(list.Get(i).Message()))
+		} else {
+			texts = append(texts, formatScalar(fd, list.Get(i)))
+		}
+	}
+	return strings.Join(texts, ", ")
+}
+
+// entryTexts says how one entry of a repeated message reads inside a line. Without a text here a
+// cell holds the number of entries.
+var entryTexts = map[protoreflect.FullName]func(protoreflect.Message) string{
+	"aes.network.v1.PortMapping": func(m protoreflect.Message) string {
+		return portText(intField(m, "port"), intField(m, "end_port"), enumOrString(m, "protocol"))
+	},
+	"aes.network.v1.LoadBalancerListener": func(m protoreflect.Message) string {
+		text := portText(intField(m, "port"), 0, enumOrString(m, "protocol"))
+		if backend := intField(m, "backend_port"); backend != 0 && backend != intField(m, "port") {
+			text += fmt.Sprintf("→%d", backend)
+		}
+		return text
+	},
+	"aes.network.v1.VpcDatacenterMembership": func(m protoreflect.Message) string {
+		return shortName(stringField(m, "datacenter_name"))
+	},
+	"aes.network.v1.VmNetworkAddress": func(m protoreflect.Message) string {
+		return stringField(m, "address")
+	},
+}
+
+// portText reads 443/tcp or 8000-8100/udp; a protocol without ports, as ping, is its name alone.
+func portText(port, end int64, protocol string) string {
+	protocol = strings.ToLower(protocol)
+	switch {
+	case port == 0 && protocol == "":
+		return "all"
+	case port == 0:
+		return protocol
+	case end != 0 && end != port:
+		return fmt.Sprintf("%d-%d/%s", port, end, protocol)
+	}
+	return fmt.Sprintf("%d/%s", port, protocol)
+}
+
+func intField(m protoreflect.Message, name string) int64 {
+	fd := m.Descriptor().Fields().ByName(protoreflect.Name(name))
+	if fd == nil {
+		return 0
+	}
+	switch fd.Kind() {
+	case protoreflect.Int32Kind, protoreflect.Int64Kind:
+		return m.Get(fd).Int()
+	case protoreflect.Uint32Kind, protoreflect.Uint64Kind:
+		return int64(m.Get(fd).Uint())
+	}
+	return 0
+}
+
+func enumOrString(m protoreflect.Message, name string) string {
+	fd := m.Descriptor().Fields().ByName(protoreflect.Name(name))
+	if fd == nil || !m.Has(fd) {
+		return ""
+	}
+	return formatScalar(fd, m.Get(fd))
+}
+
 // listColumns names the columns of the resources whose table the priority list below gets wrong.
 // A VM's name is an id the customer never typed; the name they gave it is its hostname, so that
 // comes first and the id stays beside it for the commands that take it. A dotted name reads a
-// field of a nested message.
+// field of a nested message, and a text after = is the header.
 var listColumns = map[protoreflect.FullName][]string{
 	"aes.compute.v1.VirtualMachine": {
-		"hostname", "name", "state", "datacenter_name", "vcpus", "ram_gib", "gpu_model", "gpu_count",
+		"hostname", "name", "state", "datacenter_name", "vcpus", "ram_gib", "public_ipv4", "private_ipv4", "gpu_model", "gpu_count",
+	},
+	"aes.compute.v1.DeletedVirtualMachine": {
+		"hostname", "name", "datacenter_name", "vcpus", "ram_gib", "create_time_unix=CREATED", "delete_time_unix", "spend_minor_decimal",
+	},
+	"aes.compute.v1.VMUtilization": {"virtual_machine_name=NAME", "cpu_pct", "mem_pct", "gpu_pct", "idle_days"},
+	"aes.compute.v1.VmSnapshot": {
+		"name", "display_name", "state", "source_vm=VM", "size_gib", "monthly_cost_minor_decimal=MONTHLY", "create_time_unix", "error_message=ERROR",
+	},
+	"aes.storage.v1.Disk": {
+		"name", "display_name", "state", "size_gib", "attached_vm=VM", "datacenter_name", "create_time_unix", "state_message=MESSAGE",
+	},
+	"aes.storage.v1.DiskSnapshot": {
+		"name", "display_name", "state", "source_disk=DISK", "size_gib", "datacenter_name", "create_time_unix",
+	},
+	"aes.storage.v1.SnapshotSchedule": {
+		"name", "display_name", "enabled", "cadence", "target", "retention_count=KEEP", "next_run_at_unix", "last_run_status", "last_run_error",
+	},
+	"aes.storage.v1.FileShare": {
+		"name", "display_name", "state", "size_gib", "network_name=NETWORK", "datacenter_name", "create_time_unix",
+	},
+	"aes.network.v1.Network": {
+		"name", "display_name", "state", "subnet_cidr_v4=IPV4_RANGE", "subnet_cidr_v6=IPV6_RANGE", "vpc_name=VPC", "datacenter_name", "create_time_unix",
+	},
+	"aes.network.v1.Vpc": {"name", "display_name", "datacenters", "create_time"},
+	"aes.network.v1.VpcSubnet": {
+		"name", "display_name", "ipv4_range", "ipv6_range", "datacenters", "create_time",
+	},
+	"aes.network.v1.PublicIp": {
+		"ip_address", "name", "display_name", "state", "target_vm=VM", "target_lb=LOAD_BALANCER", "reserved", "datacenter_name",
+	},
+	"aes.network.v1.VmPublicIpv4": {
+		"ip_address", "name", "mode", "main", "private_ipv4", "reserved", "state", "guest_status=GUEST", "guest_command",
+	},
+	"aes.network.v1.FirewallRule": {
+		"name", "display_name", "state", "direction", "action", "ports", "sources", "destinations", "target_vm=VM", "priority",
+	},
+	"aes.network.v1.SecurityGroup": {
+		"name", "display_name", "state", "rules", "member_vms=VMS", "datacenter_name", "create_time_unix",
+	},
+	"aes.network.v1.SecurityGroupRule": {
+		"direction", "action", "protocol", "port", "end_port", "cidr", "security_group", "ip_family", "priority",
+	},
+	"aes.network.v1.LoadBalancer": {
+		"name", "display_name", "public_ipv4", "listeners", "backend_interface_ids=BACKENDS", "reconciliation.phase=STATUS", "network_name=NETWORK", "datacenter_name",
+	},
+	"aes.network.v1.LoadBalancerListener": {"port", "backend_port", "protocol", "health_check.port=HEALTH_CHECK_PORT"},
+	"aes.network.v1.LoadBalancerBackendHealth": {
+		"interface_id", "listener_port", "state", "last_check_time",
+	},
+	"aes.wallet.v1.PaymentMethod": {
+		"name", "type", "brand", "last4", "exp_month", "exp_year", "is_default=DEFAULT",
+	},
+	"aes.wallet.v1.PublicMeterRate": {"meter", "display_name", "unit_price_minor_decimal=PRICE", "currency", "effective_at_unix"},
+	"aes.wallet.v1.UsageRow": {
+		"bucket_start_unix=FROM", "meter", "resource_label=RESOURCE", "project_name=PROJECT", "datacenter_name", "quantity", "unit", "cost_minor",
+	},
+	"aes.wallet.v1.Invoice": {
+		"name", "period_start_unix=FROM", "period_end_unix=TO", "status", "amount_minor", "amount_due_minor",
+	},
+	"aes.wallet.v1.InvoiceLineItem": {
+		"display_name", "meter", "quantity", "unit_price_minor_decimal=PRICE", "amount_minor", "tax_minor", "project_name=PROJECT",
+	},
+	"aes.wallet.v1.ProjectSpend": {"display_name", "project_name=PROJECT", "cost_minor"},
+	"aes.ops.v1.Operation": {
+		"name", "kind", "state", "principal", "create_time_unix", "update_time_unix=UPDATED", "error_message=ERROR",
+	},
+	"aes.iam.v1.ApiKey": {
+		"key_prefix", "name", "display_name", "scope_project=PROJECT", "create_time_unix", "expires_at_unix", "revoked_at_unix",
+	},
+	"aes.iam.v1.Session": {
+		"name", "source", "ip_address", "is_current=CURRENT", "create_time_unix", "last_used_at_unix", "expires_at_unix",
+	},
+	"aes.iam.v1.MFADevice":    {"name", "display_name", "type", "state", "enrolled_at_unix", "last_used_at_unix"},
+	"aes.iam.v1.Notification": {"id", "summary", "actor", "outcome", "read", "timestamp_unix"},
+	"aes.monitoring.v1.AlertRule": {
+		"id", "spec.display_name=NAME", "spec.enabled=ENABLED", "spec.metric_id=METRIC", "spec.severity=SEVERITY", "sync_status", "sync_error", "last_evaluated_at_unix",
+	},
+	"aes.monitoring.v1.AlertInstance": {
+		"rule_id", "vm_name=VM", "load_balancer_name=LOAD_BALANCER", "condition", "health", "incident_id", "transition_time_unix=SINCE",
+	},
+	"aes.monitoring.v1.AlertDestination": {
+		"name", "display_name", "kind", "enabled", "verification_status=VERIFICATION", "last_test.state=LAST_TEST",
+	},
+	"aes.monitoring.v1.Incident": {
+		"id", "state", "snapshot.rule_name=RULE", "snapshot.severity=SEVERITY", "vm_display_name=VM", "load_balancer_display_name=LOAD_BALANCER", "opened_at_unix", "closed_at_unix", "acknowledged_by",
+	},
+	"aes.monitoring.v1.IncidentTransition": {"create_time_unix=AT", "kind", "principal", "snapshot.value=VALUE"},
+	"aes.monitoring.v1.MetricDescriptor":   {"id", "display_name", "unit", "source", "description"},
+	"aes.support.v1.Ticket": {
+		"name", "subject", "status", "priority", "category", "created_at", "last_activity_at",
 	},
 	"aes.baremetal.v1.BareMetalSkuOffer": {
 		"term_months", "monthly_price_minor", "default_monthly_total_minor", "gpu_hour_price",
@@ -324,42 +625,98 @@ var listColumns = map[protoreflect.FullName][]string{
 var listTitles = map[protoreflect.FullName]string{
 	"aes.baremetal.v1.BareMetalBuildQuote": "saved prices",
 	"aes.baremetal.v1.BareMetalCommitment": "contracts",
+	"aes.storage.v1.DiskSnapshot":          "disk backups",
+	"aes.compute.v1.VmSnapshot":            "VM backups",
+	"aes.compute.v1.VirtualMachine":        "VMs",
+	"aes.compute.v1.DeletedVirtualMachine": "deleted VMs",
+	"aes.iam.v1.MFADevice":                 "MFA devices",
+	"aes.iam.v1.ApiKey":                    "API keys",
+	"aes.compute.v1.SSHKey":                "SSH keys",
+	"aes.network.v1.Vpc":                   "VPCs",
+	"aes.network.v1.PublicIp":              "public IP addresses",
+	"aes.network.v1.VmPublicIpv4":          "public IPv4 addresses",
+	"aes.wallet.v1.UsageRow":               "usage",
+	"aes.wallet.v1.Invoice":                "statements",
 }
 
 // column is one table column: a field, or the path to a field of a nested message.
-type column []protoreflect.FieldDescriptor
+type column struct {
+	path  []protoreflect.FieldDescriptor
+	title string // the header, when it is not made from the field's name
+}
 
-func (c column) field() protoreflect.FieldDescriptor { return c[len(c)-1] }
+func (c column) field() protoreflect.FieldDescriptor { return c.path[len(c.path)-1] }
 
+// value reads the cell. A list in a cell is cut, so that one row stays one line.
 func (c column) value(item protoreflect.Message) string {
-	for _, fd := range c[:len(c)-1] {
+	for _, fd := range c.path[:len(c.path)-1] {
 		item = item.Get(fd).Message()
 	}
-	return formatValue(item, c.field())
+	fd := c.field()
+	if text := defaultText[fd.FullName()]; text != "" && !item.Has(fd) {
+		return text
+	}
+	switch {
+	case fd.IsList() && fd.Name() == "backend_interface_ids", fd.IsList() && fd.Name() == "member_vms":
+		return fmt.Sprint(item.Get(fd).List().Len())
+	case fd.IsList():
+		return listText(fd, item.Get(fd).List(), cellEntries)
+	case isTimestamp(fd):
+		if !item.Has(fd) {
+			return "-"
+		}
+		seconds := intField(item.Get(fd).Message(), "seconds")
+		if c.header() == "AGE" {
+			return Age(seconds)
+		}
+		return When(seconds)
+	case isTimeField(fd) && !item.Has(fd):
+		return "-"
+	case isTimeField(fd) && c.header() == "AGE":
+		return Age(item.Get(fd).Int())
+	}
+	return formatValue(item, fd)
 }
+
+const cellEntries = 3
 
 // header names a nested name after what it names: server.name is the SERVER column.
 func (c column) header() string {
-	if len(c) > 1 && c.field().Name() == "name" {
-		return strings.ToUpper(string(c[len(c)-2].Name()))
+	if c.title != "" {
+		return c.title
+	}
+	if len(c.path) > 1 && c.field().Name() == "name" {
+		return strings.ToUpper(string(c.path[len(c.path)-2].Name()))
 	}
 	return columnHeader(c.field())
 }
 
-// columnAt resolves a listColumns entry, or nil when the message has no such scalar field.
-func columnAt(desc protoreflect.MessageDescriptor, path string) column {
-	var col column
+// columnAt resolves a listColumns entry. ok is false when the message has no such field, or one that
+// does not fit in a cell.
+func columnAt(desc protoreflect.MessageDescriptor, entry string) (col column, ok bool) {
+	path, title, _ := strings.Cut(entry, "=")
+	col.title = title
 	parts := strings.Split(path, ".")
 	for i, name := range parts {
 		fd := desc.Fields().ByName(protoreflect.Name(name))
-		last := i == len(parts)-1
-		if fd == nil || fd.IsList() || fd.IsMap() || last != isScalarish(fd) {
-			return nil
+		if fd == nil {
+			return column{}, false
 		}
-		col = append(col, fd)
+		if last := i == len(parts)-1; last && !fitsCell(fd) || !last && (fd.Message() == nil || fd.IsList() || fd.IsMap()) {
+			return column{}, false
+		}
+		col.path = append(col.path, fd)
 		desc = fd.Message()
 	}
-	return col
+	return col, true
+}
+
+func fitsCell(fd protoreflect.FieldDescriptor) bool {
+	return isScalarish(fd) || isTimestamp(fd) || fd.IsList()
+}
+
+func isTimestamp(fd protoreflect.FieldDescriptor) bool {
+	return fd.Kind() == protoreflect.MessageKind && !fd.IsList() && !fd.IsMap() && fd.Message().FullName() == "google.protobuf.Timestamp"
 }
 
 // selectColumns picks a compact, prioritized set of columns for a list item.
@@ -367,7 +724,7 @@ func selectColumns(desc protoreflect.MessageDescriptor) []column {
 	if names, ok := listColumns[desc.FullName()]; ok {
 		var cols []column
 		for _, name := range names {
-			if col := columnAt(desc, name); col != nil {
+			if col, ok := columnAt(desc, name); ok {
 				cols = append(cols, col)
 			}
 		}
@@ -396,7 +753,7 @@ func selectColumns(desc protoreflect.MessageDescriptor) []column {
 	var cols []column
 	for _, name := range priority {
 		if fd, ok := byName[name]; ok && isScalarish(fd) {
-			cols = append(cols, column{fd})
+			cols = append(cols, column{path: []protoreflect.FieldDescriptor{fd}})
 		}
 		if len(cols) >= 7 {
 			break
@@ -407,7 +764,7 @@ func selectColumns(desc protoreflect.MessageDescriptor) []column {
 		for i := 0; i < fields.Len() && len(cols) < 5; i++ {
 			fd := fields.Get(i)
 			if isScalarish(fd) {
-				cols = append(cols, column{fd})
+				cols = append(cols, column{path: []protoreflect.FieldDescriptor{fd}})
 			}
 		}
 	}
@@ -424,8 +781,14 @@ func isScalarish(fd protoreflect.FieldDescriptor) bool {
 func columnHeader(fd protoreflect.FieldDescriptor) string {
 	name := string(fd.Name())
 	switch {
-	case isTimeField(fd):
+	case isTimeField(fd), isTimestamp(fd):
 		return timeColumnHeader(name)
+	case isExactMoney(fd):
+		return strings.ToUpper(strings.TrimSuffix(name, "_minor_decimal"))
+	case name == "datacenter_name":
+		return "DATACENTER"
+	case strings.HasSuffix(name, "_pct"):
+		return strings.ToUpper(strings.TrimSuffix(name, "_pct")) + "(%)"
 	case strings.HasSuffix(name, "_minor"):
 		return strings.ToUpper(strings.TrimSuffix(name, "_minor"))
 	case strings.HasSuffix(name, "_gib"):
@@ -444,7 +807,7 @@ func isTimeField(fd protoreflect.FieldDescriptor) bool {
 // The canonical creation time stays "AGE"; everything else uses its semantic prefix.
 func timeColumnHeader(name string) string {
 	switch name {
-	case "create_time_unix", "created_at_unix":
+	case "create_time_unix", "created_at_unix", "create_time", "created_at":
 		return "AGE"
 	}
 	base := strings.TrimSuffix(name, "_unix")
@@ -467,28 +830,38 @@ func stateColumnIndex(cols []column) int {
 
 func isStateKey(name string) bool {
 	name = strings.ToLower(name)
+	if name == "guest" || name == "sync_status" || name == "verification" {
+		return true
+	}
 	name = name[strings.LastIndexByte(name, '.')+1:]
 	return name == "state" || name == "status" || name == "phase"
 }
 
 // formatValue renders a single list-cell value with human formatting.
 func formatValue(m protoreflect.Message, fd protoreflect.FieldDescriptor) string {
+	name := string(fd.Name())
 	if !m.Has(fd) {
-		if strings.HasSuffix(string(fd.Name()), "_unix") {
+		switch {
+		case strings.HasSuffix(name, "_unix"):
 			return "-"
+		case fd.HasPresence():
+			return ""
+		case strings.HasSuffix(name, "_minor") && fd.Kind() == protoreflect.Int64Kind:
+			return formatMinor(0, siblingCurrency(m))
+		case fd.Kind() == protoreflect.BoolKind:
+			return "false"
 		}
 		return ""
 	}
-	name := string(fd.Name())
 	v := m.Get(fd)
 	switch {
-	case isTimeField(fd) && columnHeader(fd) == "AGE":
-		return Age(v.Int())
 	case isTimeField(fd):
-		return When(v.Int())
+		return timeText(fd, v.Int())
+	case isExactMoney(fd):
+		return exactMoney(v.String(), siblingCurrency(m))
 	case strings.HasSuffix(name, "_minor"):
 		return formatMinor(v.Int(), siblingCurrency(m))
-	case name == "name":
+	case namesResource[name]:
 		return shortName(v.String())
 	}
 	return formatScalar(fd, v)
@@ -502,11 +875,74 @@ func formatDetail(m protoreflect.Message, fd protoreflect.FieldDescriptor) strin
 	v := m.Get(fd)
 	switch {
 	case isTimeField(fd):
-		return When(v.Int())
+		return timeText(fd, v.Int())
+	case isExactMoney(fd):
+		return exactMoney(v.String(), siblingCurrency(m))
 	case strings.HasSuffix(name, "_minor"):
 		return formatMinor(v.Int(), siblingCurrency(m))
 	}
 	return formatScalar(fd, v)
+}
+
+// namesResource are the fields of a cell that hold the name of a resource of a known kind. Its last
+// part is enough there, and the commands take it.
+var namesResource = map[string]bool{
+	"name": true, "datacenter_name": true, "network_name": true, "vpc_name": true, "project_name": true,
+	"scope_project": true, "virtual_machine_name": true, "vm_name": true, "load_balancer_name": true,
+	"target_vm": true, "target_lb": true, "attached_vm": true, "source_vm": true, "source_disk": true,
+}
+
+// timeText is a time in words. The ends of a period are dates: "12d ago" does not say which month a
+// statement is for.
+func timeText(fd protoreflect.FieldDescriptor, unix int64) string {
+	switch fd.Name() {
+	case "period_start_unix", "period_end_unix", "bucket_start_unix":
+		if unix > 0 {
+			return time.Unix(unix, 0).UTC().Format(time.DateOnly)
+		}
+	}
+	return When(unix)
+}
+
+// isExactMoney reports whether a field holds cents with a fraction, as text.
+func isExactMoney(fd protoreflect.FieldDescriptor) bool {
+	return fd.Kind() == protoreflect.StringKind && strings.HasSuffix(string(fd.Name()), "_minor_decimal")
+}
+
+// exactMoney shows cents with a fraction as an amount, with as many decimals as it takes to tell
+// two small rates apart: $0.006507 an hour, $4.75 a month.
+func exactMoney(minor, currency string) string {
+	cents, ok := new(big.Rat).SetString(strings.TrimSpace(minor))
+	if !ok {
+		return minor
+	}
+	amount := new(big.Rat).Quo(cents, big.NewRat(100, 1))
+	decimals := 2
+	if new(big.Rat).Abs(amount).Cmp(big.NewRat(1, 1)) < 0 {
+		decimals = 6
+	}
+	text := amount.FloatString(decimals)
+	if whole, fraction, ok := strings.Cut(text, "."); ok {
+		for len(fraction) > 2 && strings.HasSuffix(fraction, "0") {
+			fraction = fraction[:len(fraction)-1]
+		}
+		text = whole + "." + fraction
+	}
+	symbol := currencySymbol(currency)
+	if rest, negative := strings.CutPrefix(text, "-"); negative {
+		return "-" + symbol + rest
+	}
+	return symbol + text
+}
+
+// quantityText rounds a quantity that the API gives with many decimals.
+func quantityText(quantity string) string {
+	n, ok := new(big.Rat).SetString(quantity)
+	if !ok {
+		return quantity
+	}
+	text := n.FloatString(4)
+	return strings.TrimSuffix(strings.TrimRight(text, "0"), ".")
 }
 
 func formatScalar(fd protoreflect.FieldDescriptor, v protoreflect.Value) string {
@@ -521,9 +957,12 @@ func formatScalar(fd protoreflect.FieldDescriptor, v protoreflect.Value) string 
 			return "true"
 		}
 		return "false"
-	default:
-		return v.String()
+	case protoreflect.StringKind:
+		if fd.Name() == "quantity" {
+			return quantityText(v.String())
+		}
 	}
+	return v.String()
 }
 
 func siblingCurrency(m protoreflect.Message) string {
@@ -633,15 +1072,19 @@ func spanText(d time.Duration) string {
 }
 
 func formatMinor(minor int64, currency string) string {
-	sym := "$"
-	if strings.EqualFold(currency, "usdc") {
-		sym = "USDC "
-	}
+	sym := currencySymbol(currency)
 	neg := ""
 	if minor < 0 {
 		neg, minor = "-", -minor
 	}
 	return fmt.Sprintf("%s%s%d.%02d", neg, sym, minor/100, minor%100)
+}
+
+func currencySymbol(currency string) string {
+	if currency == "" || strings.EqualFold(currency, "usd") {
+		return "$"
+	}
+	return strings.ToUpper(currency) + " "
 }
 
 // trimEnumPrefix turns STATE_RUNNING → RUNNING using the enum type's implied
@@ -703,8 +1146,10 @@ func renderNames(w io.Writer, value any) error {
 // `name` field and falling back to a nested resource's name (e.g. responses that
 // wrap a single resource message).
 func recordName(m protoreflect.Message) string {
-	if n := stringField(m, "name"); n != "" {
-		return n
+	for _, field := range []string{"name", "id"} {
+		if n := stringField(m, field); n != "" {
+			return n
+		}
 	}
 	fields := m.Descriptor().Fields()
 	for i := 0; i < fields.Len(); i++ {
@@ -747,18 +1192,19 @@ func colorize(state string) string {
 	return c + state + ansiReset
 }
 
+// stateColor reads the bad words first: UNHEALTHY holds HEALTHY, and INACTIVE holds ACTIVE.
 func stateColor(state string) string {
 	switch up := strings.ToUpper(strings.TrimSpace(state)); {
 	case up == "":
 		return ""
-	case containsAny(up, "RUNNING", "ACTIVE", "READY", "SUCCEEDED", "AVAILABLE", "ATTACHED", "HEALTHY", "OPEN", "PAID"):
-		return ansiGreen
-	case containsAny(up, "PENDING", "PROVISIONING", "CREATING", "STARTING", "STOPPING", "RESIZING", "UPDATING", "PROCESSING"):
-		return ansiYellow
-	case containsAny(up, "FAILED", "ERROR", "CANCELLED", "CANCELED", "DELETED", "SUSPENDED", "UNHEALTHY", "DEGRADED"):
+	case containsAny(up, "FAILED", "ERROR", "CANCELLED", "CANCELED", "DELETED", "SUSPENDED", "UNHEALTHY", "DEGRADED", "UNAVAILABLE", "UNPAID", "OVERDUE"):
 		return ansiRed
 	case containsAny(up, "STOPPED", "DISABLED", "INACTIVE", "CLOSED", "UNSPECIFIED"):
 		return ansiDim
+	case containsAny(up, "NOT_READY", "UNVERIFIED", "PENDING", "PROVISIONING", "CREATING", "STARTING", "STOPPING", "RESIZING", "UPDATING", "PROCESSING", "DRAINING", "DELETING"):
+		return ansiYellow
+	case containsAny(up, "RUNNING", "ACTIVE", "READY", "SUCCEEDED", "AVAILABLE", "ATTACHED", "HEALTHY", "OPEN", "PAID", "VERIFIED"):
+		return ansiGreen
 	}
 	return ""
 }

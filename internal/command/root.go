@@ -38,6 +38,23 @@ type rootOptions struct {
 	userAgent   string
 	// stdout is where results go: the root command's output, so SetOut applies to every command.
 	stdout func() io.Writer
+	// ctx and stderr are those of the command that runs, set right before it does.
+	ctx    context.Context
+	stderr io.Writer
+}
+
+func (o *rootOptions) context() context.Context {
+	if o.ctx == nil {
+		return context.Background()
+	}
+	return o.ctx
+}
+
+func (o *rootOptions) errOut() io.Writer {
+	if o.stderr == nil {
+		return os.Stderr
+	}
+	return o.stderr
 }
 
 type commandContext struct {
@@ -139,7 +156,7 @@ func addScopeFlags(cmd *cobra.Command, opts *rootOptions) {
 // is set, any command whose response carries an operation is polled to a
 // terminal state and the final operation is rendered in its place.
 func addWaitFlags(cmd *cobra.Command, opts *rootOptions) {
-	cmd.PersistentFlags().BoolVar(&opts.wait, "wait", false, "wait for the returned operation to finish")
+	cmd.PersistentFlags().BoolVar(&opts.wait, "wait", false, "wait until what was started has finished; fails when it failed")
 	cmd.PersistentFlags().DurationVar(&opts.waitTimeout, "wait-timeout", 10*time.Minute, "max time to wait with --wait (0 = no limit)")
 }
 
@@ -254,18 +271,29 @@ func (c *commandContext) iamClient() (iamv1connect.IamServiceClient, error) {
 }
 
 func (c *commandContext) write(value any) error {
+	msg, ok := value.(proto.Message)
+	if !ok {
+		return output.Write(c.root.stdout(), c.profile.Format, value)
+	}
 	// When --wait is set and the value is an operation-bearing response, block
 	// until the operation finishes and render the final operation instead.
-	if c.root.wait {
-		if msg, ok := value.(proto.Message); ok {
-			final, err := c.maybeWait(msg)
-			if err != nil {
-				return err
-			}
-			value = final
+	final, waitErr := c.maybeWait(msg)
+	if final != nil {
+		if err := output.Write(c.root.stdout(), c.profile.Format, final); err != nil {
+			return err
 		}
 	}
-	return output.Write(c.root.stdout(), c.profile.Format, value)
+	if c.namesOnly() && nextPageToken(msg) != "" {
+		fmt.Fprintf(c.root.errOut(), "These are not all: use --all, or --page-token %s for the next page.\n", nextPageToken(msg))
+	}
+	return waitErr
+}
+
+// namesOnly reports whether results are printed as bare names, where nothing says that there are
+// more of them.
+func (c *commandContext) namesOnly() bool {
+	f := strings.ToLower(strings.TrimSpace(c.profile.Format))
+	return f == "name" || f == "quiet"
 }
 
 // tableFormat reports whether results are shown to a person rather than read by a script.

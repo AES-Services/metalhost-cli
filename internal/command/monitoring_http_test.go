@@ -88,3 +88,64 @@ func TestHostedPromQLRejectsPartialRangeBeforeNetwork(t *testing.T) {
 		t.Fatalf("invalid range accepted: %v", err)
 	}
 }
+
+func promQL(t *testing.T, status int, answer string, args ...string) cliResult {
+	t.Helper()
+	isolatedMonitoringCLI(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	return runCLI(t, "", append([]string{"--project", "projects/p", "--endpoint", server.URL, "monitoring", "promql", "up"}, args...)...)
+}
+
+func TestPromQLShowsEachSample(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       []string
+	}{
+		{"vector", `{"resultType":"vector","result":[{"metric":{"__name__":"up","vm":"web","dc":"d"},"value":[1700000000.5,"1"]}]}`, []string{`up{dc="d", vm="web"}`, "2023-11-14 22:13:20", "1"}},
+		{"matrix", `{"resultType":"matrix","result":[{"metric":{},"values":[[1700000000,"1"],[1700000060,"2.5"]]}]}`, []string{"{}", "2023-11-14 22:13:20", "2023-11-14 22:14:20", "2.5"}},
+		{"scalar", `{"resultType":"scalar","result":[1700000000,"7"]}`, []string{"2023-11-14 22:13:20", "7"}},
+		{"empty", `{"resultType":"vector","result":[]}`, []string{"The query has no result."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := promQL(t, http.StatusOK, `{"status":"success","data":`+tc.data+`}`)
+			if got.code != 0 || strings.Contains(got.stdout, "map[") {
+				t.Fatalf("code %d:\n%s%s", got.code, got.stdout, got.stderr)
+			}
+			requireText(t, "stdout", got.stdout, tc.want...)
+		})
+	}
+}
+
+func TestPromQLSaysWhyAQueryFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		answer string
+		code   int
+		want   string
+	}{
+		{"mistyped", http.StatusBadRequest, `{"status":"error","error":"parse error: unclosed left parenthesis"}`, exitInvalid, "parse error: unclosed left parenthesis"},
+		{"not signed in", http.StatusUnauthorized, "", exitUnauthacted, "not signed in"},
+		{"not allowed", http.StatusForbidden, "", exitPermission, "may not read the metrics"},
+		{"down", http.StatusBadGateway, "<html>", exitUnavailable, "not available now"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := promQL(t, tc.status, tc.answer)
+			if got.code != tc.code {
+				t.Fatalf("code %d, want %d:\n%s", got.code, tc.code, got.stderr)
+			}
+			requireText(t, "stderr", got.stderr, tc.want)
+		})
+	}
+
+	isolatedMonitoringCLI(t)
+	got := runCLI(t, "", "--project", "projects/p", "--endpoint", "http://127.0.0.1:1", "monitoring", "promql", "up")
+	if got.code != exitUnavailable {
+		t.Fatalf("no connection: code %d:\n%s", got.code, got.stderr)
+	}
+	requireText(t, "stderr", got.stderr, "the query was not answered", "refused")
+}

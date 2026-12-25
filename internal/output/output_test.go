@@ -10,8 +10,14 @@ import (
 
 	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
 	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
 	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1" // registers the types listColumns names
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/monitoring/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
 	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/support/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1"
 )
 
 // TestJSONRendersProtoEnumsAsStrings guards against regressing to encoding/json,
@@ -89,11 +95,11 @@ func TestVMListShowsTheHostnameBesideTheID(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("want a header and two rows, got:\n%s", buf.String())
 	}
-	wantHeader := []string{"HOSTNAME", "NAME", "STATE", "DATACENTER_NAME", "VCPUS", "RAM(GiB)", "GPU_MODEL", "GPU_COUNT"}
+	wantHeader := []string{"HOSTNAME", "NAME", "STATE", "DATACENTER", "VCPUS", "RAM(GiB)", "GPU_MODEL", "GPU_COUNT"}
 	if got := strings.Fields(lines[0]); strings.Join(got, " ") != strings.Join(wantHeader, " ") {
 		t.Fatalf("header = %v, want %v", got, wantHeader)
 	}
-	wantRow := []string{"akash-validator", "019ee2b2-f92e-7924-a60a-8bbd34cfefc2", "RUNNING", "datacenters/us-dal-1", "4", "32", "rtx-4090", "2"}
+	wantRow := []string{"akash-validator", "019ee2b2-f92e-7924-a60a-8bbd34cfefc2", "RUNNING", "us-dal-1", "4", "32", "rtx-4090", "2"}
 	if got := strings.Fields(lines[1]); strings.Join(got, " ") != strings.Join(wantRow, " ") {
 		t.Fatalf("row = %v, want %v", got, wantRow)
 	}
@@ -268,8 +274,8 @@ func TestListColumnsExist(t *testing.T) {
 			continue
 		}
 		for _, name := range names {
-			if columnAt(found.Descriptor(), name) == nil {
-				t.Errorf("%s has no scalar field %q", full, name)
+			if _, ok := columnAt(found.Descriptor(), name); !ok {
+				t.Errorf("%s has no field for a cell called %q", full, name)
 			}
 		}
 	}

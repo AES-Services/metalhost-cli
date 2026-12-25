@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -81,11 +82,17 @@ func doList[Req, Resp any](cmd *cobra.Command, cc *commandContext, method unaryM
 // waitPoll is how long to wait before asking again. A variable so tests need not wait.
 var waitPoll = 2 * time.Second
 
+// waitRetry is how long one read of the operation may take before it is asked again.
+const waitRetry = 30 * time.Second
+
 // maybeWait inspects a response for an operation and, when --wait is set, polls
-// the Operations service until the operation reaches a terminal state (or the
-// timeout elapses), returning the final operation to render in its place. A
-// response that only names its operation beside a resource is rendered itself
-// when the operation succeeded: the resource's name is what the next command needs.
+// the Operations service until the operation reaches a terminal state, returning
+// the message to render in its place. A response that only names its operation
+// beside a resource is rendered itself when the operation succeeded: the
+// resource's name is what the next command needs.
+//
+// A message and an error together mean that the operation ended without success:
+// the message is still the result, and the command fails.
 func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 	if !c.root.wait {
 		return msg, nil
@@ -94,34 +101,90 @@ func (c *commandContext) maybeWait(msg proto.Message) (proto.Message, error) {
 	if name == "" {
 		return msg, nil
 	}
+	fmt.Fprintf(c.root.errOut(), "The request was accepted. Waiting for %s.\n", name)
+	final, err := c.waitFor(name, c.root.waitTimeout)
+	if err == nil && namesOperationBesideResource(msg) {
+		return msg, nil
+	}
+	if final == nil {
+		return nil, err
+	}
+	return final, err
+}
+
+// waitFor polls an operation until it ends. An answer that does not arrive says nothing about the
+// operation, so it is asked again until the time is up. timeout 0 waits without a limit.
+func (c *commandContext) waitFor(name string, timeout time.Duration) (*opsv1.GetOperationResponse, error) {
 	client, err := c.opsClient()
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
-	var deadline time.Time
-	if c.root.waitTimeout > 0 {
-		deadline = time.Now().Add(c.root.waitTimeout)
+	ctx := c.root.context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
+	var last *opsv1.GetOperationResponse
+	silent := false
 	for {
-		resp, err := client.GetOperation(ctx, connect.NewRequest(&opsv1.GetOperationRequest{Name: name}))
-		if err != nil {
-			return nil, err
-		}
-		switch resp.Msg.GetOperation().GetState() {
-		case opsv1.State_STATE_SUCCEEDED:
-			if namesOperationBesideResource(msg) {
-				return msg, nil
+		read, cancel := context.WithTimeout(ctx, waitRetry)
+		resp, err := client.GetOperation(read, connect.NewRequest(&opsv1.GetOperationRequest{Name: name}))
+		cancel()
+		switch {
+		case err == nil:
+			last, silent = resp.Msg, false
+			if ended, err := operationEnd(last.GetOperation()); ended {
+				return last, err
 			}
-			return resp.Msg, nil
-		case opsv1.State_STATE_FAILED, opsv1.State_STATE_CANCELLED:
-			return resp.Msg, nil
+		case ctx.Err() != nil:
+		case !worthAsking(err):
+			return last, &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: fmt.Sprintf(
+				"the request was accepted, but how it ended could not be read (%s).\nLook with `metalhost ops get %s`. Do not send the request again before that.", errorText(err), name)}
+		case !silent:
+			silent = true
+			fmt.Fprintf(c.root.errOut(), "The API does not answer (%s). Still waiting for %s.\n", errorText(err), name)
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return resp.Msg, fmt.Errorf("timed out after %s waiting for %s", c.root.waitTimeout, name)
+		select {
+		case <-ctx.Done():
+			if c.root.context().Err() != nil {
+				return last, c.root.context().Err()
+			}
+			return last, &exitError{code: exitGeneric, message: fmt.Sprintf(
+				"timed out after %s. %s goes on; wait for it with `metalhost ops wait %s`.", timeout, name, name)}
+		case <-time.After(waitPoll):
 		}
-		time.Sleep(waitPoll)
 	}
+}
+
+// operationEnd reports whether an operation has ended, and the error of one that did not succeed.
+func operationEnd(op *opsv1.Operation) (bool, error) {
+	switch op.GetState() {
+	case opsv1.State_STATE_SUCCEEDED:
+		return true, nil
+	case opsv1.State_STATE_FAILED:
+		message := op.GetName() + " failed"
+		if text := strings.TrimSpace(op.GetErrorMessage()); text != "" {
+			message += ": " + text
+		}
+		if reason := op.GetFailureReason(); reason != "" {
+			message += " (" + reason + ")"
+		}
+		return true, &exitError{code: exitGeneric, message: message}
+	case opsv1.State_STATE_CANCELLED:
+		return true, &exitError{code: exitGeneric, message: op.GetName() + " was cancelled"}
+	}
+	return false, nil
+}
+
+// worthAsking reports whether a read that failed can succeed when it is sent again.
+func worthAsking(err error) bool {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeUnknown, connect.CodeInternal,
+		connect.CodeResourceExhausted, connect.CodeAborted, connect.CodeCanceled:
+		return true
+	}
+	return false
 }
 
 // operationName returns the resource name of an operation embedded in a response
@@ -210,4 +273,43 @@ func primaryRepeatedField(m protoreflect.Message) protoreflect.FieldDescriptor {
 		}
 	}
 	return nil
+}
+
+// narrowToRegion leaves the resources of other datacenters out of a list when --region was given
+// and the API cannot do it. The profile's default region never narrows a list: that would hide
+// resources without a word.
+func narrowToRegion(cmd *cobra.Command, cc *commandContext, page proto.Message) {
+	if f := cmd.Flag("region"); f == nil || !f.Changed {
+		return
+	}
+	m := page.ProtoReflect()
+	fd := primaryRepeatedField(m)
+	if fd == nil {
+		return
+	}
+	one := fd.Message().Fields().ByName("datacenter_name")
+	many := fd.Message().Fields().ByName("datacenters")
+	if one == nil && (many == nil || many.Message() == nil || many.Message().Fields().ByName("datacenter_name") == nil) {
+		return
+	}
+	in := func(item protoreflect.Message) bool {
+		if one != nil {
+			return item.Get(one).String() == cc.profile.Region
+		}
+		for i, list := 0, item.Get(many).List(); i < list.Len(); i++ {
+			if stringSubField(list.Get(i).Message(), "datacenter_name") == cc.profile.Region {
+				return true
+			}
+		}
+		return false
+	}
+	list := m.Mutable(fd).List()
+	kept := 0
+	for i := 0; i < list.Len(); i++ {
+		if in(list.Get(i).Message()) {
+			list.Set(kept, list.Get(i))
+			kept++
+		}
+	}
+	list.Truncate(kept)
 }

@@ -88,8 +88,8 @@ func vmCommand(t *testing.T, api *purchaseAPI) func(args ...string) cliResult {
 }
 
 const (
-	monthlyVM = "metadata: {name: web-1, project: projects/p}\nspec: {region: datacenters/d, compute: {vcpus: 2}, billing: {mode: BILLING_MODE_MONTHLY_1}}\n"
-	hourlyVM  = "metadata: {name: web-1, project: projects/p}\nspec: {region: datacenters/d, compute: {vcpus: 2}}\n"
+	monthlyVM = "metadata: {name: web-1, project: projects/p}\nspec: {region: datacenters/d, compute: {vcpus: 2}, boot: {image: ubuntu-24-04, disk_gib: 40}, billing: {mode: BILLING_MODE_MONTHLY_1}}\n"
+	hourlyVM  = "metadata: {name: web-1, project: projects/p}\nspec: {region: datacenters/d, compute: {vcpus: 2}, boot: {image: ubuntu-24-04, disk_gib: 40}}\n"
 )
 
 func vmManifest(t *testing.T, text string) string {
@@ -144,6 +144,9 @@ func TestApplyOfAMonthlyVMWithoutAName(t *testing.T) {
 		t.Fatalf("code %d, %d requests:\n%s", got.code, len(api.keys), got.stderr)
 	}
 	requireText(t, "stderr", got.stderr, "nothing was sent", "metadata.name", "--idempotency-key")
+	if strings.Contains(got.stderr, "price") {
+		t.Fatalf("a VM that cannot be bought was priced:\n%s", got.stderr)
+	}
 	if got := run("apply", "-f", file, "--idempotency-key", "mine"); got.code != 0 || len(api.bought) != 1 {
 		t.Fatalf("code %d, %d VMs bought:\n%s", got.code, len(api.bought), got.stderr)
 	}
@@ -153,13 +156,14 @@ func TestApplyWithoutAnAdvancePayment(t *testing.T) {
 	api := &purchaseAPI{}
 	run := vmCommand(t, api)
 
-	// Billed by the hour: every run is a new VM, as it always was.
+	// Billed by the hour: every run is a new VM, as it always was. Its key is only said when the
+	// answer is lost.
 	for range 2 {
 		if got := run("apply", "-f", vmManifest(t, hourlyVM)); got.code != 0 || got.stderr != "" {
 			t.Fatalf("code %d:\n%s", got.code, got.stderr)
 		}
 	}
-	if len(api.bought) != 2 || api.keys[0] != "" || api.keys[1] != "" {
+	if len(api.bought) != 2 || !uuidKey.MatchString(api.keys[0]) || !uuidKey.MatchString(api.keys[1]) || api.keys[0] == api.keys[1] {
 		t.Fatalf("%d VMs, keys %q", len(api.bought), api.keys)
 	}
 
@@ -174,12 +178,12 @@ func TestApplyWithoutAnAdvancePayment(t *testing.T) {
 	requireText(t, "stderr", got.stderr, "pass --idempotency-key "+key+" to retry this create")
 }
 
-func TestCreateHasAKeyWhenItIsPaidInAdvance(t *testing.T) {
+func TestCreateHasAKeyAndSaysItWhenItIsPaidInAdvance(t *testing.T) {
 	api := &purchaseAPI{}
 	run := vmCommand(t, api)
-	args := []string{"create", "--project", "projects/p", "--region", "datacenters/d", "--vcpus", "2", "--ram-gib", "4", "--cpu-class", "example"}
+	args := []string{"create", "--project", "projects/p", "--region", "datacenters/d", "--vcpus", "2", "--ram-gib", "4", "--cpu-class", "example", "--image", "ubuntu-24-04", "--disk-size-gib", "40"}
 
-	if got := run(args...); got.code != 0 || api.keys[0] != "" {
+	if got := run(args...); got.code != 0 || !uuidKey.MatchString(api.keys[0]) || got.stderr != "" {
 		t.Fatalf("by the hour: code %d, key %q:\n%s", got.code, api.keys[0], got.stderr)
 	}
 	got := run(append(args, "--billing-mode", "monthly-3")...)
@@ -199,10 +203,10 @@ func TestCreateWithoutAnAnswer(t *testing.T) {
 		code           int
 		want           []string
 	}{
-		{"with a key", monthlyVM, connect.NewError(connect.CodeUnavailable, errors.New("connection lost")), exitUnavailable,
+		{"paid in advance", monthlyVM, connect.NewError(connect.CodeUnavailable, errors.New("connection lost")), exitUnavailable,
 			[]string{"we do not know whether the VM was created (connection lost)", "Run the same command again with --idempotency-key vm-apply/web-1; it will not create a second VM"}},
-		{"without a key", hourlyVM, connect.NewError(connect.CodeInternal, errors.New("please try again")), exitUnavailable,
-			[]string{"we do not know whether the VM was created (please try again)", "Check with `metalhost vm list` before you try again"}},
+		{"by the hour", hourlyVM, connect.NewError(connect.CodeInternal, errors.New("please try again")), exitUnavailable,
+			[]string{"we do not know whether the VM was created (please try again)", "it will not create a second VM"}},
 		{"refused", monthlyVM, connect.NewError(connect.CodeFailedPrecondition, errors.New("the wallet is empty")), exitInvalid,
 			[]string{"the wallet is empty"}},
 	} {
@@ -253,5 +257,72 @@ func TestCreateWithTheKeyOfACreateThatEnded(t *testing.T) {
 			requireText(t, "stderr", got.stderr, tc.want, another)
 			requireText(t, "stdout", got.stdout, "operations/create")
 		})
+	}
+}
+
+func TestApplyRefusesAFlagThatDiffersFromTheManifest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"project", []string{"--project", "projects/other"}, []string{"--project says projects/other", "metadata.project in the manifest says projects/p"}},
+		{"region", []string{"--region", "datacenters/other"}, []string{"--region says datacenters/other", "spec.region in the manifest says datacenters/d"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &purchaseAPI{}
+			got := vmCommand(t, api)(append([]string{"apply", "-f", vmManifest(t, hourlyVM)}, tc.args...)...)
+			if got.code != exitInvalid || len(api.keys) != 0 {
+				t.Fatalf("code %d, %d requests:\n%s", got.code, len(api.keys), got.stderr)
+			}
+			requireText(t, "stderr", got.stderr, append(tc.want, "nothing was sent")...)
+		})
+	}
+}
+
+func TestApplyFillsWhatTheManifestLeavesOut(t *testing.T) {
+	api := &purchaseAPI{}
+	run := vmCommand(t, api)
+	bare := vmManifest(t, strings.NewReplacer(", project: projects/p", "", "region: datacenters/d, ", "").Replace(hourlyVM))
+	place := func() string {
+		m := api.bought[len(api.bought)-1]
+		return m.GetMetadata().GetProject() + " " + m.GetSpec().GetRegion()
+	}
+	if got := run("apply", "-f", bare, "--project", "projects/flag", "--region", "datacenters/flag"); got.code != 0 || place() != "projects/flag datacenters/flag" {
+		t.Fatalf("flags: code %d:\n%s", got.code, got.stderr)
+	}
+	if got := run("apply", "-f", vmManifest(t, hourlyVM), "--project", "projects/p", "--region", "datacenters/d"); got.code != 0 {
+		t.Fatalf("the same values: code %d:\n%s", got.code, got.stderr)
+	}
+	t.Setenv("METALHOST_PROJECT", "projects/profile")
+	t.Setenv("METALHOST_REGION", "datacenters/profile")
+	if got := run("apply", "-f", bare); got.code != 0 || place() != "projects/profile datacenters/profile" {
+		t.Fatalf("defaults: code %d:\n%s", got.code, got.stderr)
+	}
+	if got := run("apply", "-f", vmManifest(t, hourlyVM)); got.code != 0 || place() != "projects/p datacenters/d" {
+		t.Fatalf("defaults that differ from the manifest: code %d:\n%s", got.code, got.stderr)
+	}
+}
+
+func TestApplyTakesOneVMWithABootSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest, want string
+	}{
+		{"two VMs", hourlyVM + "---\n" + hourlyVM, "more than one document"},
+		{"no boot source", strings.Replace(hourlyVM, "boot: {image: ubuntu-24-04, disk_gib: 40}", "boot: {disk_gib: 40}", 1), "spec.boot"},
+		{"empty", "---\n", "the manifest is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &purchaseAPI{}
+			got := vmCommand(t, api)("apply", "-f", vmManifest(t, tc.manifest))
+			if got.code != exitInvalid || len(api.keys) != 0 {
+				t.Fatalf("code %d, %d requests:\n%s", got.code, len(api.keys), got.stderr)
+			}
+			requireText(t, "stderr", got.stderr, "nothing was sent", tc.want)
+		})
+	}
+	api := &purchaseAPI{}
+	if got := vmCommand(t, api)("apply", "-f", vmManifest(t, "---\n"+hourlyVM+"---\n")); got.code != 0 || len(api.bought) != 1 {
+		t.Fatalf("one VM between separators: code %d:\n%s", got.code, got.stderr)
 	}
 }

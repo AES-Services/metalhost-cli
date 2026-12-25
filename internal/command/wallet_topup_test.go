@@ -1,59 +1,71 @@
 package command
 
 import (
-	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"connectrpc.com/connect"
-
-	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1/walletv1connect"
 )
 
-type topUpAPI struct {
-	walletv1connect.UnimplementedWalletServiceHandler
-	keys []string
-	fail error
-}
-
-func (a *topUpAPI) CreateStripeTopUpIntent(_ context.Context, r *connect.Request[walletv1.CreateStripeTopUpIntentRequest]) (*connect.Response[walletv1.CreateStripeTopUpIntentResponse], error) {
-	a.keys = append(a.keys, r.Msg.GetIdempotencyKey())
-	if a.fail != nil {
-		return nil, a.fail
-	}
-	return connect.NewResponse(&walletv1.CreateStripeTopUpIntentResponse{}), nil
-}
+var savedCardTopUp = []string{"topup", "stripe", "--wallet", "wallets/acme-usd", "--amount-minor", "2500", "--payment-method", "payment-methods/one"}
 
 // A saved card is charged at once, so its request always has a key, and the user knows it before the
 // answer: only with it is a repeat no second charge.
 func TestTopUpOfASavedCardHasAKey(t *testing.T) {
-	for _, key := range []string{"METALHOST_PROFILE", "METALHOST_API_KEY", "METALHOST_ENDPOINT", "METALHOST_ORGANIZATION", "METALHOST_PROJECT", "METALHOST_REGION", "METALHOST_FORMAT"} {
-		t.Setenv(key, "")
+	noScope(t)
+	api := &walletAPI{fail: connect.NewError(connect.CodeInternal, errors.New("your card may have been charged"))}
+	got := runWallet(t, api, false, "", savedCardTopUp...)
+	if len(api.charges) != 1 || !uuidKey.MatchString(api.charges[0].GetIdempotencyKey()) {
+		t.Fatalf("sent %v:\n%s", api.charges, got.stderr)
 	}
-	api := &topUpAPI{}
-	mux := http.NewServeMux()
-	mux.Handle(walletv1connect.NewWalletServiceHandler(api))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	run := func(args ...string) cliResult {
-		return runCLI(t, "", append([]string{"--endpoint", server.URL, "wallet", "topup", "stripe", "--wallet", "wallets/w", "--amount-minor", "2500"}, args...)...)
+	key := api.charges[0].GetIdempotencyKey()
+	if got.code != exitUnavailable {
+		t.Errorf("code %d", got.code)
 	}
+	requireText(t, "stderr", got.stderr, "Charging $25.00 to the saved card payment-methods/one, for wallets/acme-usd.", "Idempotency key "+key,
+		"we do not know whether the card was charged (your card may have been charged)", "again with --idempotency-key "+key)
 
-	if got := run(); got.code != 0 || api.keys[0] != "" || got.stderr != "" {
-		t.Fatalf("a new card: code %d, key %q:\n%s", got.code, api.keys[0], got.stderr)
-	}
-	api.fail = connect.NewError(connect.CodeInternal, errors.New("we could not confirm this payment"))
-	got := run("--payment-method", "payment-methods/one")
-	key := api.keys[1]
-	if got.code == 0 || !uuidKey.MatchString(key) {
-		t.Fatalf("code %d, key %q:\n%s", got.code, key, got.stderr)
-	}
-	requireText(t, "stderr", got.stderr, "--idempotency-key "+key, "It will not charge the card twice.", "we could not confirm this payment")
 	api.fail = nil
-	if got := run("--payment-method", "payment-methods/one", "--idempotency-key", key); got.code != 0 || api.keys[2] != key {
-		t.Fatalf("again: code %d, key %q:\n%s", got.code, api.keys[2], got.stderr)
+	if got := runWallet(t, api, false, "", append(savedCardTopUp, "--idempotency-key", key)...); got.code != 0 || api.charges[1].GetIdempotencyKey() != key {
+		t.Fatalf("again: code %d, sent %v:\n%s", got.code, api.charges[1], got.stderr)
 	}
+}
+
+func TestTopUpAsksAtTheTerminal(t *testing.T) {
+	noScope(t)
+	api := &walletAPI{}
+	got := runWallet(t, api, true, "n\n", savedCardTopUp...)
+	if got.code == 0 || len(api.charges) != 0 {
+		t.Fatalf("no: code %d, sent %v:\n%s", got.code, api.charges, got.stderr)
+	}
+	requireText(t, "stderr", got.stderr, "Charge $25.00? [y/N]")
+	if got := runWallet(t, api, true, "y\n", savedCardTopUp...); got.code != 0 || len(api.charges) != 1 {
+		t.Fatalf("yes: code %d, sent %v:\n%s", got.code, api.charges, got.stderr)
+	}
+	if got := runWallet(t, api, true, "", append(savedCardTopUp, "--yes")...); got.code != 0 || len(api.charges) != 2 {
+		t.Fatalf("--yes: code %d, sent %v:\n%s", got.code, api.charges, got.stderr)
+	}
+}
+
+func TestTopUpRefusedBeforeAnythingIsSent(t *testing.T) {
+	noScope(t)
+	for _, tc := range []struct {
+		name, want string
+		args       []string
+	}{
+		{"no card", "open Billing in the web app", []string{"--wallet", "wallets/acme-usd", "--amount-minor", "2500"}},
+		{"no wallet", "--wallet", []string{"--amount-minor", "2500", "--payment-method", "payment-methods/one"}},
+		{"no amount", "5000 is $50.00", []string{"--wallet", "wallets/acme-usd", "--payment-method", "payment-methods/one"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &walletAPI{}
+			got := runWallet(t, api, false, "", append([]string{"topup", "stripe"}, tc.args...)...)
+			if got.code != exitInvalid || len(api.charges) != 0 {
+				t.Fatalf("code %d, sent %v:\n%s", got.code, api.charges, got.stderr)
+			}
+			requireText(t, "stderr", got.stderr, "nothing was charged", tc.want)
+		})
+	}
+	got := runCLI(t, "", "--endpoint", "https://api.metalhost.invalid", "wallet", "topup", "stripe")
+	requireText(t, "stderr", got.stderr, "https://app.metalhost.invalid")
 }

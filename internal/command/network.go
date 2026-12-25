@@ -103,10 +103,15 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return doList(cmd, ctx, client.ListFirewallRules, &networkv1.ListFirewallRulesRequest{TargetVm: vm, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}, pages.all)
+		// A VM says which project it is in, and the active one can be another.
+		project := ""
+		if vm == "" {
+			project = ctx.profile.Project
+		}
+		return doList(cmd, ctx, client.ListFirewallRules, &networkv1.ListFirewallRulesRequest{ProjectName: project, TargetVm: vm, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}, pages.all)
 	}}
 	addPageFlags(list, &pages)
-	list.Flags().StringVar(&vm, "vm", "", "VM resource name (required)")
+	list.Flags().StringVar(&vm, "vm", "", "only the rules of this VM (default: all rules in the project)")
 	cmd.AddCommand(list)
 
 	var (
@@ -131,6 +136,9 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 		ports, err := parsePortMappings(createPorts)
 		if err != nil {
 			return err
+		}
+		if strings.EqualFold(createDir, "ingress") && !strings.EqualFold(createAction, "deny") && len(createSources) == 0 {
+			fmt.Fprintf(cmd.ErrOrStderr(), "This rule lets in anyone on the internet (%s). To limit it, use --source, e.g. --source 203.0.113.4/32.\n", strings.Join(createPorts, ", "))
 		}
 		if createRequestID == "" {
 			createRequestID = newRequestID()
@@ -164,12 +172,12 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 	}}
 	create.Flags().StringVar(&createProject, "project", "", "project (defaults to active project)")
 	create.Flags().StringVar(&createDC, "datacenter", "", "datacenter (defaults to profile region)")
-	create.Flags().StringVar(&createVM, "vm", "", "target VM resource name (required for ingress rules)")
+	create.Flags().StringVar(&createVM, "vm", "", "VM the rule applies to (required)")
 	create.Flags().StringVar(&createDir, "direction", "ingress", "ingress | egress")
 	create.Flags().StringVar(&createDisplay, "display-name", "", "display name")
-	create.Flags().StringSliceVar(&createSources, "source", nil, "source CIDR or VM (repeatable)")
-	create.Flags().StringSliceVar(&createDestinations, "destination", nil, "destination CIDR (egress only; repeatable)")
-	create.Flags().StringSliceVar(&createPorts, "port", nil, "PORT[-END][/PROTO], or PUBLIC:VM[/PROTO] with --forward-public-ip; e.g. 22/tcp, 30000-32767/tcp, 2222:22/tcp (repeatable)")
+	create.Flags().StringSliceVar(&createSources, "source", nil, "address range the rule applies to, e.g. 203.0.113.0/24 or 2001:db8::/32 (ingress only; default: any address; repeatable)")
+	create.Flags().StringSliceVar(&createDestinations, "destination", nil, "address range the rule applies to (egress only; default: any address; repeatable)")
+	create.Flags().StringSliceVar(&createPorts, "port", nil, "PORT[-END][/PROTO], icmp for ping, or PUBLIC:VM[/PROTO] with --forward-public-ip; e.g. 22/tcp, 30000-32767/tcp, icmp, 2222:22/tcp (repeatable)")
 	create.Flags().StringVar(&createAction, "action", "", "allow (default) | deny")
 	create.Flags().StringVar(&createFamily, "ip-family", "", "ipv4 | ipv6 | both (default: the rule's sources decide)")
 	create.Flags().Int32Var(&createPriority, "priority", 0, "rule priority; lower numbers are evaluated first (0 = default)")
@@ -180,6 +188,7 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 	cmd.AddCommand(create)
 
 	var deleteRequestID string
+	var yes bool
 	del := &cobra.Command{Use: "delete NAME", Short: "Delete a firewall rule", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
@@ -187,6 +196,9 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 		}
 		client, err := ctx.networkClient()
 		if err != nil {
+			return err
+		}
+		if err := askAtTerminal(cmd, yes, fmt.Sprintf("Deleting the firewall rule %s. This cannot be undone.", args[0]), "Delete it?"); err != nil {
 			return err
 		}
 		if deleteRequestID == "" {
@@ -200,6 +212,7 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 		return writeDeleted(cmd, ctx, "firewall", args[0], resp.Msg)
 	}}
 	del.Flags().StringVar(&deleteRequestID, "request-id", "", "UUID that makes retries idempotent (generated when empty)")
+	del.Flags().BoolVar(&yes, "yes", false, "delete it without asking")
 	cmd.AddCommand(del)
 	attachNameCompleter(cmd, firewallNameCompleter(opts))
 	return cmd
@@ -207,7 +220,7 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 
 // parsePortMappings parses CLI --port flags. Each value is PORT[-END][/PROTO],
 // or PUBLIC:VM[/PROTO] for port forwarding. Default proto is tcp. END is
-// optional (single port when omitted).
+// optional (single port when omitted). ICMP has no ports: its value is icmp.
 func parsePortMappings(raw []string) ([]*networkv1.PortMapping, error) {
 	out := make([]*networkv1.PortMapping, 0, len(raw))
 	for _, s := range raw {
@@ -219,6 +232,13 @@ func parsePortMappings(raw []string) ([]*networkv1.PortMapping, error) {
 		if i := strings.IndexByte(s, '/'); i >= 0 {
 			proto = strings.ToLower(strings.TrimSpace(s[i+1:]))
 			s = s[:i]
+		}
+		if proto == "icmp" || strings.EqualFold(s, "icmp") {
+			if s != "" && s != "0" && !strings.EqualFold(s, "icmp") {
+				return nil, fmt.Errorf("ICMP has no ports: use --port icmp, not %s/icmp", s)
+			}
+			out = append(out, &networkv1.PortMapping{Protocol: "icmp"})
+			continue
 		}
 		var target int
 		if i := strings.IndexByte(s, ':'); i >= 0 {

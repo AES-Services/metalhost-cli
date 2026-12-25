@@ -14,7 +14,7 @@ import (
 
 func newQuotaCommand(opts *rootOptions) *cobra.Command {
 	var project string
-	cmd := &cobra.Command{Use: "quota", Short: "View quotas", RunE: func(cmd *cobra.Command, _ []string) error {
+	list := func(cmd *cobra.Command, _ []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
@@ -32,8 +32,10 @@ func newQuotaCommand(opts *rootOptions) *cobra.Command {
 			return err
 		}
 		return ctx.write(resp.Msg)
-	}}
+	}
+	cmd := &cobra.Command{Use: "quota", Short: "See quotas and how much of them is used, and ask for more", RunE: list}
 	cmd.Flags().StringVar(&project, "project", "", "project")
+	cmd.AddCommand(&cobra.Command{Use: "list", Short: "List the quotas of a project and how much of them is used", Args: cobra.NoArgs, RunE: list})
 	return cmd
 }
 

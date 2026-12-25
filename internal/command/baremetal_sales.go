@@ -489,6 +489,9 @@ func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse
 	if summary := p.GetBuild().GetSummary(); summary != "" {
 		pairs = append(pairs, [2]string{"Parts", summary})
 	}
+	if p.GetSku().GetRemoteConsole() == baremetalv1.RemoteConsole_REMOTE_CONSOLE_NONE {
+		pairs = append(pairs, [2]string{"Remote console", "none. If you can no longer sign in to the server, only a reinstall helps, and that wipes its OS disk"})
+	}
 	pairs = append(pairs, setup...)
 	pairs = append(pairs,
 		[2]string{"Contract", termText(p.GetTermMonths()) + renewalText(p)},
@@ -532,9 +535,10 @@ func writeOrderSummary(w io.Writer, p *baremetalv1.PreviewBareMetalOrderResponse
 	return output.WritePairs(w, pairs)
 }
 
-// prepaymentRefund says when a customer gets a paid advance payment back.
+// prepaymentRefund says when cancelling returns a paid advance payment. What of it comes back when the
+// service ends is in the server's explanation of the price.
 const prepaymentRefund = "Once paid, it goes back to your wallet if you cancel the order before it is confirmed. " +
-	"After that it is not refunded, unless a server is so late that you can cancel it."
+	"After that you cannot get it back by cancelling, unless a server is so late that you can cancel it."
 
 func sentences(parts ...string) string {
 	var out []string
@@ -581,6 +585,9 @@ func paymentText(p *baremetalv1.PreviewBareMetalOrderResponse) string {
 		text += fmt.Sprintf(". The wallet needs %s more for it", output.Money(short, p.GetPrice().GetCurrency()))
 		if charge := p.GetWallet().GetEstimatedAutoTopUpMinor(); charge > 0 {
 			text += fmt.Sprintf("; automatic top-up will charge your card about %s", output.Money(charge, p.GetPrice().GetCurrency()))
+		}
+		if promotional := p.GetWallet().GetPromotionalMinor(); promotional > 0 {
+			text += fmt.Sprintf(". The %s of promotional credit in it cannot pay for servers", output.Money(promotional, p.GetPrice().GetCurrency()))
 		}
 	}
 	return text
@@ -729,7 +736,11 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 					lastSegment(server.GetName()), order.GetName(), bullets(differences))
 			}
 			fmt.Fprintf(stderr, "%s is already ordered, so nothing new was ordered. This is its order.\n", lastSegment(server.GetName()))
-			return cc.write(order)
+			if err := cc.write(order); err != nil {
+				return err
+			}
+			sayUnfunded(cmd, order)
+			return nil
 		}
 	}
 
@@ -780,7 +791,42 @@ func placeOrder(cmd *cobra.Command, cc *commandContext, client baremetalv1connec
 		return refuse("the order with this idempotency key is %s, so no server is coming. To order again, leave out --idempotency-key",
 			strings.ToLower(output.EnumName(order.GetState())))
 	}
+	sayUnfunded(cmd, order)
 	return nil
+}
+
+// sayUnfunded follows an order that is placed but not paid, because the wallet has too little. It
+// expires unless funds are added.
+func sayUnfunded(cmd *cobra.Command, order *baremetalv1.BareMetalOrder) {
+	if text := unpaidText(order); text != "" && order.GetPrepaymentWaitingForFunds() {
+		fmt.Fprintf(cmd.ErrOrStderr(), "\nThe order is placed, but %s.\n", text)
+	}
+}
+
+// unpaidText is why the advance payment of an order is not paid and what to do about it, or "" when
+// the order does not wait for one.
+func unpaidText(order *baremetalv1.BareMetalOrder) string {
+	if order.GetState() != baremetalv1.OrderState_ORDER_STATE_SIGN_AND_PAY {
+		return ""
+	}
+	id := lastSegment(order.GetName())
+	switch {
+	case order.GetPrepaymentWaitingForFunds(), order.GetNextAction() == baremetalv1.OrderNextAction_ORDER_NEXT_ACTION_FUND_WALLET:
+		text := fmt.Sprintf("the wallet has too little for its advance payment of %s before tax.\nAdd funds in the web app or with `metalhost wallet top-up stripe`, then run `metalhost baremetal orders pay %s`",
+			output.Money(order.GetPrepaymentTotalMinor(), order.GetCurrency()), id)
+		if deadline := order.GetStateDeadlineUnix(); deadline > 0 {
+			text += fmt.Sprintf(" before %s UTC, when the order expires", time.Unix(deadline, 0).UTC().Format("2006-01-02 15:04"))
+		}
+		return text + ". Promotional credit cannot pay for servers"
+	case order.GetNextAction() == baremetalv1.OrderNextAction_ORDER_NEXT_ACTION_PAY_INVOICE:
+		text := "its advance payment is due by invoice and is not paid yet"
+		if invoice := order.GetPrepaymentInvoiceName(); invoice != "" {
+			text += fmt.Sprintf(". See how to pay it with `metalhost baremetal invoices get %s`", lastSegment(invoice))
+		}
+		return text
+	default:
+		return fmt.Sprintf("its payment is not finished yet. Look at it again with `metalhost baremetal orders get %s`", id)
+	}
 }
 
 // serverConfig is how the ordered server is set up. A server that nobody could sign in to is refused:
@@ -1079,7 +1125,8 @@ func bmOrdersCommand(opts *rootOptions) *cobra.Command {
 What you paid in advance for it goes back to your wallet.
 
 A confirmed order is not cancelled here. If a server of it can be cancelled because it is
-late, the command shows from which date. You cancel it on the order's page in the web app.`,
+late, the command shows from which date. You cancel that server with
+"metalhost baremetal orders cancel-server ORDER SERVER".`,
 		Args: cobra.ExactArgs(1),
 		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
 			name := qualifyName(args[0], orderPrefix)
@@ -1088,8 +1135,12 @@ late, the command shows from which date. You cancel it on the order's page in th
 				return err
 			}
 			order := got.Msg.GetOrder()
-			if order.GetState() == baremetalv1.OrderState_ORDER_STATE_CONFIRMED {
-				return refuseConfirmed(cc.profile.Endpoint, order)
+			switch order.GetState() {
+			case baremetalv1.OrderState_ORDER_STATE_CONFIRMED:
+				return refuseConfirmed(order)
+			case baremetalv1.OrderState_ORDER_STATE_COMPLETED, baremetalv1.OrderState_ORDER_STATE_CANCELLED,
+				baremetalv1.OrderState_ORDER_STATE_DECLINED, baremetalv1.OrderState_ORDER_STATE_EXPIRED:
+				return refuse("nothing was changed: order %s is already %s, so there is nothing left to cancel", order.GetReference(), strings.ToLower(output.EnumName(order.GetState())))
 			}
 			if amount := order.GetPrepaymentTotalMinor(); amount > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "The advance payment of this order is %s before tax. What you paid of it goes back to your wallet.\n",
@@ -1115,40 +1166,123 @@ late, the command shows from which date. You cancel it on the order's page in th
 		Args:  cobra.ExactArgs(1),
 		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
 			name := qualifyName(args[0], orderPrefix)
-			resp, err := invoke(cmd, client.RetryBareMetalOrderPayment, &baremetalv1.RetryBareMetalOrderPaymentRequest{Name: name})
+			resp, err := client.RetryBareMetalOrderPayment(cmd.Context(), connect.NewRequest(&baremetalv1.RetryBareMetalOrderPaymentRequest{Name: name}))
 			if err != nil {
 				return unknownOr(err, "the payment went through", "metalhost baremetal orders get "+lastSegment(name))
+			}
+			order := resp.Msg.GetOrder()
+			if err := cc.write(order); err != nil {
+				return err
+			}
+			// A payment that could not be taken is not an error of the request: the order says so.
+			if text := unpaidText(order); text != "" {
+				return &exitError{code: exitGeneric, message: "the order is not paid: " + text}
+			}
+			return nil
+		}),
+	}
+
+	cmd.AddCommand(list, get, cancel, bmCancelServerCommand(opts), pay)
+	return cmd
+}
+
+func bmCancelServerCommand(opts *rootOptions) *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "cancel-server ORDER SERVER",
+		Short: "Cancel one server of a confirmed order because it is late",
+		Long: `Cancel one server of a confirmed order because it is late. The other servers of the order are
+delivered as before.
+
+What you paid in advance for the server goes back to your wallet.
+"metalhost baremetal orders cancel ORDER" shows from which date a server can be cancelled.`,
+		Args:    cobra.ExactArgs(2),
+		Example: examples(`  metalhost baremetal orders cancel-server ORDER web-1`),
+		RunE: withClient(opts, (*commandContext).bareMetalOrderClient, func(cmd *cobra.Command, args []string, cc *commandContext, client baremetalv1connect.BareMetalOrderServiceClient) error {
+			name := qualifyName(args[0], orderPrefix)
+			got, err := client.GetBareMetalOrder(cmd.Context(), connect.NewRequest(&baremetalv1.GetBareMetalOrderRequest{Name: name}))
+			if err != nil {
+				return err
+			}
+			order := got.Msg.GetOrder()
+			line, err := lateServer(order, qualifyName(args[1], serverPrefix), time.Now())
+			if err != nil {
+				return err
+			}
+			server := lastSegment(line.GetServer().GetName())
+			if amount := line.GetPrepaymentMinor(); amount > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "The advance payment for %s is %s before tax. What you paid of it goes back to your wallet.\n",
+					server, output.Money(amount, order.GetCurrency()))
+			}
+			if err := confirm(cmd, yes, fmt.Sprintf("Cancel %s of order %s?", server, order.GetReference())); err != nil {
+				return err
+			}
+			resp, err := invoke(cmd, client.CancelDelayedBareMetalServer, &baremetalv1.CancelDelayedBareMetalServerRequest{
+				OrderName: name, LineId: line.GetId(), ExpectedVersion: line.GetVersion(), IdempotencyKey: newRequestID(),
+			})
+			if err != nil {
+				return unknownOr(err, server+" was cancelled", "metalhost baremetal orders get "+lastSegment(name))
 			}
 			return cc.write(unwrapSingleResource(resp))
 		}),
 	}
-
-	cmd.AddCommand(list, get, cancel, pay)
+	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
 	return cmd
 }
 
+// lateServer is the server of an order that can be cancelled now because it is late, or why there is
+// none.
+func lateServer(order *baremetalv1.BareMetalOrder, name string, now time.Time) (*baremetalv1.BareMetalOrderLine, error) {
+	switch order.GetState() {
+	case baremetalv1.OrderState_ORDER_STATE_AWAITING_REVIEW, baremetalv1.OrderState_ORDER_STATE_SIGN_AND_PAY:
+		return nil, refuse("nothing was cancelled: order %s is not confirmed yet, so it is cancelled as a whole. Use `metalhost baremetal orders cancel %s`", order.GetReference(), lastSegment(order.GetName()))
+	}
+	for _, l := range order.GetLines() {
+		if l.GetServer().GetName() != name {
+			continue
+		}
+		from, ok := cancelLateFrom(l)
+		switch {
+		case !ok:
+			return nil, refuse("nothing was cancelled: %s is in state %s and cannot be cancelled now. Contact support if you need help with it", lastSegment(name), output.EnumName(l.GetState()))
+		case now.Before(from):
+			return nil, refuse("nothing was cancelled: %s can be cancelled from %s (00:00 UTC), if it has not been delivered by then", lastSegment(name), from.Format(time.DateOnly))
+		}
+		return l, nil
+	}
+	return nil, refuse("nothing was cancelled: order %s has no server %s. It is for %s", order.GetReference(), lastSegment(name), orderServers(order))
+}
+
+// cancelLateFrom is when a server of a confirmed order can be cancelled for being late, and false when
+// it cannot be. While a server is being installed it cannot; one that is installed and waits for a
+// check of its network still has that state.
+func cancelLateFrom(l *baremetalv1.BareMetalOrderLine) (time.Time, bool) {
+	from := l.GetCancelAllowedFromUnix()
+	switch l.GetState() {
+	case baremetalv1.OrderLineState_ORDER_LINE_STATE_WAITING_FOR_HOST, baremetalv1.OrderLineState_ORDER_LINE_STATE_INSTALL_FAILED,
+		baremetalv1.OrderLineState_ORDER_LINE_STATE_TESTING:
+		return time.Unix(from, 0).UTC(), from > 0
+	case baremetalv1.OrderLineState_ORDER_LINE_STATE_INSTALLING:
+		return time.Unix(from, 0).UTC(), from > 0 && l.GetAwaitingNetworkCheck()
+	}
+	return time.Time{}, false
+}
+
 // refuseConfirmed answers a customer who wants to cancel a confirmed order: what can still be
-// cancelled are its servers that are late, and that is done in the web app.
-func refuseConfirmed(endpoint string, order *baremetalv1.BareMetalOrder) error {
+// cancelled are its servers that are late.
+func refuseConfirmed(order *baremetalv1.BareMetalOrder) error {
 	var late []string
 	for _, l := range order.GetLines() {
-		switch from := l.GetCancelAllowedFromUnix(); l.GetState() {
-		case baremetalv1.OrderLineState_ORDER_LINE_STATE_WAITING_FOR_HOST, baremetalv1.OrderLineState_ORDER_LINE_STATE_INSTALLING,
-			baremetalv1.OrderLineState_ORDER_LINE_STATE_INSTALL_FAILED, baremetalv1.OrderLineState_ORDER_LINE_STATE_TESTING:
-			if from > 0 {
-				late = append(late, fmt.Sprintf("%s, with a full refund from %s (00:00 UTC), if it has not been delivered by then",
-					lastSegment(l.GetServer().GetName()), time.Unix(from, 0).UTC().Format(time.DateOnly)))
-			}
+		if from, ok := cancelLateFrom(l); ok {
+			late = append(late, fmt.Sprintf("%s, with a full refund from %s (00:00 UTC), if it has not been delivered by then",
+				lastSegment(l.GetServer().GetName()), from.Format(time.DateOnly)))
 		}
 	}
 	if len(late) == 0 {
 		return refuse("order %s is confirmed, so it can no longer be cancelled. Contact support if you need help with it", order.GetReference())
 	}
-	page := "the order's page in the web app"
-	if address := appPage(endpoint, order.GetOrganizationName(), "orders/"+lastSegment(order.GetName())); address != "" {
-		page = address
-	}
-	return refuse("order %s is confirmed, so it can no longer be cancelled as a whole. You can still cancel a late server at %s:\n%s", order.GetReference(), page, bullets(late))
+	return refuse("order %s is confirmed, so it can no longer be cancelled as a whole. You can still cancel a late server with `metalhost baremetal orders cancel-server %s SERVER`:\n%s",
+		order.GetReference(), lastSegment(order.GetName()), bullets(late))
 }
 
 // unknownOr is err, or when the change may have been made anyway, where to look before trying again.
@@ -1228,6 +1362,9 @@ func bmQuotesCommand(opts *rootOptions) *cobra.Command {
 			if err := cc.write(quote); err != nil {
 				return err
 			}
+			if lines := quoteStock(quote); len(lines) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "\nNot all servers of a line are available at the same time:\n%s\n", bullets(lines))
+			}
 			if text := quoteAcceptance(cmd, client, cc.profile.Endpoint, quote); text != "" {
 				fmt.Fprintf(cmd.ErrOrStderr(), "\n%s\n", text)
 			}
@@ -1236,6 +1373,31 @@ func bmQuotesCommand(opts *rootOptions) *cobra.Command {
 	}
 	cmd.AddCommand(list, get)
 	return cmd
+}
+
+// quoteStock says how the servers of a line are available when that is not the same for all of them.
+// The table shows only the first one.
+func quoteStock(quote *baremetalv1.BareMetalQuote) []string {
+	if quote.GetState() != baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT {
+		return nil
+	}
+	var out []string
+	for _, l := range quote.GetLines() {
+		var parts []string
+		if n := l.GetInStockQuantity(); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d in stock", n))
+		}
+		if n := l.GetQuantity() - l.GetInStockQuantity() - l.GetUnavailableQuantity(); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d in about %d business days", n, l.GetLaterEtaBusinessDays()))
+		}
+		if n := l.GetUnavailableQuantity(); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d cannot be ordered now", n))
+		}
+		if len(parts) > 1 {
+			out = append(out, fmt.Sprintf("Line %d, %d of %s: %s", l.GetLineNo(), l.GetQuantity(), l.GetSkuDisplayName(), strings.Join(parts, ", ")))
+		}
+	}
+	return out
 }
 
 // quoteAcceptance says where an open quote is accepted, or what stops that now. A quote holds no

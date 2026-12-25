@@ -200,7 +200,8 @@ The date, what is owed and what happens to an advance payment and to the data ar
 and nothing is ended before you answer the question.
 
 A script answers it with --yes. When an amount is owed, --yes alone ends nothing: the script
-also has to state exactly that amount with --acknowledge-amount-minor.`,
+also has to state exactly that amount with --acknowledge-amount-minor. What of an advance payment
+is not refunded is shown in both cases, but does not have to be stated.`,
 		Args: cobra.ExactArgs(1),
 		Example: examples(`
   metalhost baremetal contract end web-1
@@ -223,7 +224,7 @@ also has to state exactly that amount with --acknowledge-amount-minor.`,
 			} else if contract.GetState() == baremetalv1.CommitmentState_COMMITMENT_STATE_ENDING {
 				// The server takes no second notice, and once the last day for one has passed it would answer
 				// that this contract renews.
-				return refuse("nothing was changed: the contract of %s already ends on %s. %s", server, contract.GetEndEffectiveDate(), seeEndNow(server))
+				return refuse("nothing was changed: the contract of %s already ends on %s. %s", server, contract.GetEndEffectiveDate(), seeEndNow(server, contract))
 			}
 			preview, err := client.PreviewEndBareMetalService(cmd.Context(), connect.NewRequest(&baremetalv1.PreviewEndBareMetalServiceRequest{
 				CommitmentName: contract.GetName(), Timing: timing,
@@ -245,14 +246,17 @@ also has to state exactly that amount with --acknowledge-amount-minor.`,
 			case !stated && p.GetAmountOwedMinor() > 0 && (yes || !stdinIsTerminal(cmd)):
 				return refuse("nothing was ended: ending %s now leaves %s owed before tax. To end it without the question, use --yes together with --acknowledge-amount-minor %d", server, owed, p.GetAmountOwedMinor())
 			}
-			question := fmt.Sprintf("End the service for %s on %s?", server, p.GetEffectiveDate())
-			switch {
-			case now && p.GetAmountOwedMinor() > 0:
-				question = fmt.Sprintf("End the service for %s now and owe %s before tax?", server, owed)
-			case now:
-				question = fmt.Sprintf("End the service for %s now?", server)
+			question := fmt.Sprintf("End the service for %s on %s", server, p.GetEffectiveDate())
+			if now {
+				question = fmt.Sprintf("End the service for %s now", server)
 			}
-			if err := confirm(cmd, yes, question); err != nil {
+			if p.GetAmountOwedMinor() > 0 {
+				question += fmt.Sprintf(" and owe %s before tax", owed)
+			}
+			if v := p.GetPrepaymentRetainedMinor(); v > 0 {
+				question += fmt.Sprintf(" and give up %s of the advance payment", output.Money(v, p.GetCurrency()))
+			}
+			if err := confirm(cmd, yes, question+"?"); err != nil {
 				return err
 			}
 
@@ -273,7 +277,12 @@ also has to state exactly that amount with --acknowledge-amount-minor.`,
 	return cmd
 }
 
-func seeEndNow(server string) string {
+// seeEndNow says how to end a contract before its date. The API refuses that to the customer of a
+// server that Metalhost manages.
+func seeEndNow(server string, c *baremetalv1.BareMetalCommitment) string {
+	if c.GetProviderManaged() {
+		return "Metalhost manages this server, so it cannot be ended at once from here. Contact support if it has to end sooner"
+	}
 	return fmt.Sprintf("To see what ending it now would leave owed, run `metalhost baremetal contract end %s --now`; it asks before it ends anything", server)
 }
 
@@ -288,7 +297,7 @@ func lateNotice(err error, server string, c *baremetalv1.BareMetalCommitment) er
 	if next := info.Metadata["next_end_date"]; next != "" {
 		text += fmt.Sprintf("The next date it can end without an extra charge is %s. Give notice for that after it has renewed.\n", next)
 	}
-	return &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: text + seeEndNow(server)}
+	return &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: text + seeEndNow(server, c)}
 }
 
 func endSummary(server string, now bool, p *baremetalv1.PreviewEndBareMetalServiceResponse) [][2]string {
@@ -306,12 +315,15 @@ func endSummary(server string, now bool, p *baremetalv1.PreviewEndBareMetalServi
 		pairs = append(pairs, [2]string{"Advance payment used", money(v)})
 	}
 	if v := p.GetPrepaymentRefundMinor(); v > 0 {
-		pairs = append(pairs, [2]string{"Refunded to you", money(v)})
+		pairs = append(pairs, [2]string{"Refunded to your wallet", money(v) + " when the service ends"})
+	}
+	if v := p.GetPrepaymentRetainedMinor(); v > 0 {
+		pairs = append(pairs, [2]string{"Advance payment not refunded", money(v)})
 	}
 	if v := p.GetNoticeDeadlineDate(); v != "" {
 		pairs = append(pairs, [2]string{"Last day to give notice", v})
 	}
-	// The server's words: about the data, and about an advance payment that Metalhost keeps.
+	// The server's words, mostly about the data.
 	if v := p.GetDataStatement(); v != "" {
 		pairs = append(pairs, [2]string{"What happens", v})
 	}
@@ -481,11 +493,25 @@ func bmInvoicesCommand(opts *rootOptions) *cobra.Command {
 		Short: "Show an invoice, its lines and how to pay it",
 		Args:  cobra.ExactArgs(1),
 		RunE: withClient(opts, (*commandContext).invoicingClient, func(cmd *cobra.Command, args []string, cc *commandContext, client invoicingClient) error {
-			resp, err := invoke(cmd, client.GetInvoice, &invoicingv1.GetInvoiceRequest{Name: qualifyName(args[0], invoicePrefix)})
+			resp, err := client.GetInvoice(cmd.Context(), connect.NewRequest(&invoicingv1.GetInvoiceRequest{Name: qualifyName(args[0], invoicePrefix)}))
 			if err != nil {
 				return err
 			}
-			return cc.write(unwrapSingleResource(resp))
+			invoice := resp.Msg.GetInvoice()
+			approve := false
+			if p := invoice.GetActivePayment(); p != nil {
+				approve = p.GetClientSecret() != ""
+				// A secret for the payment form of the web app: whoever has it can act on the payment. It does
+				// not belong in a terminal or in the log of a script.
+				p.ClientSecret, p.StripePaymentMethodId = "", ""
+			}
+			if err := cc.write(invoice); err != nil {
+				return err
+			}
+			if approve {
+				fmt.Fprintln(cmd.ErrOrStderr(), "\nThe card payment of this invoice waits for you to approve it with your bank. Do that on the invoice's page in the web app.")
+			}
+			return nil
 		}),
 	}
 

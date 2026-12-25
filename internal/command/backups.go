@@ -1,11 +1,13 @@
 package command
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
@@ -17,6 +19,10 @@ func backupRequest[T any](msg *T, key string) *connect.Request[T] {
 		req.Header().Set("Idempotency-Key", key)
 	}
 	return req
+}
+
+func diskBackupReadiness(s *storagev1.DiskSnapshot) readiness {
+	return readiness{name: s.GetName(), state: s.GetState()}
 }
 
 func newDiskBackupCommand(opts *rootOptions) *cobra.Command {
@@ -31,11 +37,19 @@ func newDiskBackupCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		key := retryKey(cmd, key, "backup")
 		resp, err := cl.CreateSnapshot(cmd.Context(), backupRequest(&storagev1.CreateSnapshotRequest{SourceDisk: args[0], DisplayName: display}, key))
 		if err != nil {
-			return err
+			return unknownWithKey(err, "the backup was started", key)
 		}
-		return cc.write(resp.Msg)
+		return cc.writeWhenReady(cmd, resp.Msg, diskBackupReadiness(resp.Msg.GetSnapshot()), "the backup", "disk backup get",
+			func(c context.Context, name string) (proto.Message, readiness, error) {
+				resp, err := cl.GetSnapshot(c, connect.NewRequest(&storagev1.GetSnapshotRequest{Name: name}))
+				if err != nil {
+					return nil, readiness{}, err
+				}
+				return resp.Msg, diskBackupReadiness(resp.Msg.GetSnapshot()), nil
+			})
 	}}
 	create.Flags().StringVar(&display, "display-name", "", "backup display name")
 	create.Flags().StringVar(&key, "idempotency-key", "", "reuse this key for retries of the same capture")
@@ -201,9 +215,10 @@ func backupScheduleWriteCommand(opts *rootOptions, update bool) *cobra.Command {
 			}
 			return do(cmd, cc, cl.UpdateSnapshotSchedule, &storagev1.UpdateSnapshotScheduleRequest{Schedule: schedule, UpdateMask: &fieldmaskpb.FieldMask{Paths: paths}})
 		}
+		key := retryKey(cmd, key, "create")
 		resp, err := cl.CreateSnapshotSchedule(cmd.Context(), backupRequest(&storagev1.CreateSnapshotScheduleRequest{Schedule: schedule}, key))
 		if err != nil {
-			return err
+			return unknownWithKey(err, "the schedule was created", key)
 		}
 		return cc.write(resp.Msg)
 	}}
