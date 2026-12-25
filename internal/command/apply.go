@@ -141,9 +141,9 @@ profile. "-f -" reads the file from standard input.
 A VM is created with "metalhost vm apply -f FILE".`,
 		Example: examples(`
   metalhost apply -f disk.yaml
-  metalhost get disk projects/p/disks/data -o yaml > disk.yaml
+  metalhost get disk data -o yaml > disk.yaml
   metalhost apply --kind disk -f disk.yaml
-  metalhost apply --kind disk --parent projects/p -f new-disk.yaml`),
+  metalhost apply --kind disk --parent demo -f new-disk.yaml`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(file) == "" {
@@ -181,7 +181,7 @@ A VM is created with "metalhost vm apply -f FILE".`,
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "YAML or JSON file; - for standard input")
 	cmd.Flags().StringVar(&kind, "kind", "", "disk or backup-schedule, for a file that has only the fields of the resource")
-	cmd.Flags().StringVar(&parent, "parent", "", "project to create the resource in, such as projects/p")
+	cmd.Flags().StringVar(&parent, "parent", "", "project to create the resource in, such as demo")
 	cmd.Flags().StringVar(&key, "idempotency-key", "", "key of this create: a run with a key used before creates nothing new")
 	_ = cmd.MarkFlagRequired("file")
 	return cmd

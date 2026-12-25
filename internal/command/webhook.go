@@ -2,6 +2,7 @@ package command
 
 import (
 	"fmt"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
@@ -99,6 +100,14 @@ func (f *webhookURL) resolve(cmd *cobra.Command, opts *rootOptions) (string, boo
 	return "", false
 }
 
+// webhookName completes the name that a person chose for a new webhook.
+func webhookName(name string) string {
+	if name == "" || strings.Contains(name, "/") {
+		return name
+	}
+	return "webhook-subscriptions/" + name
+}
+
 func newWebhookCreateCommand(opts *rootOptions) *cobra.Command {
 	var name, project string
 	var events []string
@@ -125,6 +134,7 @@ func newWebhookCreateCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			name = webhookName(name)
 			resp, err := client.CreateSubscription(cmd.Context(), connect.NewRequest(&webhooksv1.CreateSubscriptionRequest{
 				Name:        name,
 				ProjectName: projectName,
@@ -140,7 +150,7 @@ func newWebhookCreateCommand(opts *rootOptions) *cobra.Command {
 			return writeSecret(ctx, resp.Msg, resp.Msg.GetSecret())
 		},
 	}
-	cmd.Flags().StringVar(&name, "name", "", "name of the subscription, such as webhook-subscriptions/builds (one is made when you give none)")
+	cmd.Flags().StringVar(&name, "name", "", "name of the subscription, such as builds (one is made when you give none)")
 	cmd.Flags().StringVar(&project, "project", "", "project (defaults to active project)")
 	target.addFlags(cmd, "https address that gets the events (required)")
 	cmd.Flags().StringSliceVar(&events, "event", nil, webhookEventHelp)

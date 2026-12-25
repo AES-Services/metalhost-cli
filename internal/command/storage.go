@@ -25,8 +25,8 @@ func newDiskCommand(opts *rootOptions) *cobra.Command {
 		Example: examples(`
   metalhost disk list
   metalhost disk create --size-gib 100 --region datacenters/us-dal-1 --display-name data
-  metalhost disk attach projects/p/disks/ID --vm virtual-machines/ID
-  metalhost disk resize projects/p/disks/ID --size-gib 200`),
+  metalhost disk attach data --vm web-1
+  metalhost disk resize data --size-gib 200`),
 	}
 	var pages pageFlags
 	var project string

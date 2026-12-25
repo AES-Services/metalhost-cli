@@ -39,8 +39,8 @@ with or without --wait, for as long as --wait-timeout allows. If it stops before
 again with the name it printed, and it goes on where it stopped.`,
 		Args: cobra.ExactArgs(1),
 		Example: examples(`
-  metalhost network delete projects/demo/networks/app
-  metalhost network delete projects/demo/vpcs/main/subnets/app`),
+  metalhost network delete app
+  metalhost network delete organizations/acme/projects/demo/vpcs/ID/subnets/ID   # when it stopped halfway`),
 		RunE: withClient(opts, (*commandContext).networkClient, func(cmd *cobra.Command, args []string, cc *commandContext, client networkv1connect.NetworkServiceClient) error {
 			d, err := planNetworkDeletion(cmd, cc, client, strings.TrimSpace(args[0]))
 			if err != nil {

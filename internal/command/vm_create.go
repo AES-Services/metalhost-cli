@@ -11,6 +11,7 @@ import (
 	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
 	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
 	"github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1/computev1connect"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
 	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
 )
 
@@ -75,6 +76,22 @@ func applyKey(cmd *cobra.Command, manifest *computev1.VirtualMachineManifest, gi
 	key := "vm-apply/" + name
 	fmt.Fprintf(cmd.ErrOrStderr(), "Idempotency key %s, from metadata.name. If you do not see the result below, run the same command again: it will not buy a second VM.\n", key)
 	return key, nil
+}
+
+// publicIPGenerationNow is the generation that a reserved address has. The create is refused when it
+// changes in between. A retry has to state the same one, so it is said.
+func publicIPGenerationNow(cmd *cobra.Command, cc *commandContext, name string) (int64, error) {
+	client, err := cc.networkClient()
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.GetPublicIp(cmd.Context(), connect.NewRequest(&networkv1.GetPublicIpRequest{Name: name}))
+	if err != nil {
+		return 0, err
+	}
+	generation := resp.Msg.GetPublicIp().GetGeneration()
+	fmt.Fprintf(cmd.ErrOrStderr(), "Address generation %d (pass --public-ip-generation %d to retry this create).\n", generation, generation)
+	return generation, nil
 }
 
 // createVM sends a create once and prints the answer.
