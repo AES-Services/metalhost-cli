@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"connectrpc.com/connect"
 )
@@ -82,6 +83,9 @@ func HandleError(w io.Writer, err error) int {
 	var connectErr *connect.Error
 	if !errors.As(err, &connectErr) {
 		fmt.Fprintf(w, "Error: %s\n", err.Error())
+		if strings.HasPrefix(err.Error(), "unknown command ") { // cobra's own answer to a word it does not know
+			return exitInvalid
+		}
 		return exitGeneric
 	}
 
@@ -140,7 +144,7 @@ func hintForReason(reason string) string {
 func hintForCode(code connect.Code) string {
 	switch code {
 	case connect.CodeUnauthenticated:
-		return "Not signed in or the API key is invalid — run `metalhost auth login` or set METALHOST_API_KEY."
+		return "Not signed in, or the password or API key is wrong. Sign in with `metalhost auth login`, or set METALHOST_API_KEY."
 	case connect.CodePermissionDenied:
 		return "Your principal lacks permission for this action — check the org/project role with `metalhost iam members list`."
 	case connect.CodeNotFound:

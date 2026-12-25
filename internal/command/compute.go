@@ -30,7 +30,6 @@ func newComputeCommand(opts *rootOptions) *cobra.Command {
   metalhost vm delete virtual-machines/ID`),
 	}
 	cmd.AddCommand(newVMCommands(opts)...)
-	attachNameCompleter(cmd, vmNameCompleter(opts))
 	cmd.AddCommand(newSSHKeyCommands(opts))
 	return cmd
 }

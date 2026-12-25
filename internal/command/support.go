@@ -169,6 +169,7 @@ func newSupportTicketGetCommand(opts *rootOptions) *cobra.Command {
 
 func newSupportTicketReplyCommand(opts *rootOptions) *cobra.Command {
 	var body string
+	var reopen bool
 	cmd := &cobra.Command{
 		Use:   "reply TICKET_ID",
 		Short: "Post a reply to a ticket",
@@ -183,8 +184,9 @@ func newSupportTicketReplyCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			resp, err := client.ReplyTicket(cmd.Context(), connect.NewRequest(&supportv1.ReplyTicketRequest{
-				Name: args[0],
-				Body: body,
+				Name:   args[0],
+				Body:   body,
+				Reopen: reopen,
 			}))
 			if err != nil {
 				return err
@@ -193,6 +195,7 @@ func newSupportTicketReplyCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&body, "body", "b", "", "reply body (required)")
+	cmd.Flags().BoolVar(&reopen, "reopen", false, "open the ticket again if it is closed; a closed ticket takes no reply without it")
 	_ = cmd.MarkFlagRequired("body")
 	return cmd
 }

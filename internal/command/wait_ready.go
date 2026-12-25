@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 )
@@ -28,6 +29,7 @@ func (c *commandContext) writeWhenReady(cmd *cobra.Command, answer proto.Message
 	if c.root.waitTimeout > 0 {
 		deadline = time.Now().Add(c.root.waitTimeout)
 	}
+	silent := false
 	for {
 		switch now.state {
 		case "READY", "AVAILABLE", "ATTACHED":
@@ -54,10 +56,20 @@ func (c *commandContext) writeWhenReady(cmd *cobra.Command, answer proto.Message
 			return cmd.Context().Err()
 		case <-time.After(waitPoll):
 		}
-		var err error
-		if answer, now, err = read(cmd.Context(), name); err != nil {
-			return &exitError{code: exitUnavailable, cause: err, message: fmt.Sprintf(
+		ctx, cancel := context.WithTimeout(cmd.Context(), waitRetry)
+		next, state, err := read(ctx, name)
+		cancel()
+		if err == nil {
+			answer, now, silent = next, state, false
+			continue
+		}
+		if !worthAsking(err) || cmd.Context().Err() != nil {
+			return &exitError{code: exitCodeFor(connect.CodeOf(err)), cause: err, message: fmt.Sprintf(
 				"%s %s was created, but its state could not be read (%s).\nCheck it with `%s`.", what, name, errorText(err), check)}
+		}
+		if !silent {
+			silent = true
+			fmt.Fprintf(c.root.errOut(), "The API does not answer (%s). Still waiting for %s.\n", errorText(err), name)
 		}
 	}
 }

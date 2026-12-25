@@ -48,6 +48,9 @@ func invokeList[Req, Resp any](cmd *cobra.Command, method unaryMethod[Req, Resp]
 				return nil, err
 			}
 			appendListItems(acc, any(next.Msg).(proto.Message))
+			if nextPageToken(any(next.Msg).(proto.Message)) == token {
+				break
+			}
 			token = nextPageToken(any(next.Msg).(proto.Message))
 		}
 		clearNextPageToken(acc)
@@ -70,10 +73,11 @@ func do[Req, Resp any](cmd *cobra.Command, cc *commandContext, method unaryMetho
 // merging every page's items into the first response and clearing the token so
 // the rendered output looks like one complete result set.
 func doList[Req, Resp any](cmd *cobra.Command, cc *commandContext, method unaryMethod[Req, Resp], req *Req, all bool) error {
-	msg, err := invokeList(cmd, method, req, all)
+	msg, err := invokeList(cmd, method, req, all || filtersRegion(cmd))
 	if err != nil {
 		return err
 	}
+	narrowToRegion(cmd, cc, msg)
 	return cc.write(msg)
 }
 
@@ -275,11 +279,28 @@ func primaryRepeatedField(m protoreflect.Message) protoreflect.FieldDescriptor {
 	return nil
 }
 
+func regionGiven(cmd *cobra.Command) bool {
+	f := cmd.Flag("region")
+	return f != nil && f.Changed
+}
+
+// filtersRegion reports whether a list has to be read to its end, because the API does not filter by
+// datacenter: a page of it can hold nothing of the one asked for. Whoever asks for a certain page
+// gets that page.
+func filtersRegion(cmd *cobra.Command) bool {
+	for _, name := range []string{"limit", "page-token", "page-size"} {
+		if f := cmd.Flag(name); f != nil && f.Changed {
+			return false
+		}
+	}
+	return regionGiven(cmd)
+}
+
 // narrowToRegion leaves the resources of other datacenters out of a list when --region was given
 // and the API cannot do it. The profile's default region never narrows a list: that would hide
 // resources without a word.
 func narrowToRegion(cmd *cobra.Command, cc *commandContext, page proto.Message) {
-	if f := cmd.Flag("region"); f == nil || !f.Changed {
+	if !regionGiven(cmd) {
 		return
 	}
 	m := page.ProtoReflect()

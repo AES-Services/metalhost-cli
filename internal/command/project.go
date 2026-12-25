@@ -1,7 +1,6 @@
 package command
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -19,7 +18,7 @@ func newProjectCommand(opts *rootOptions) *cobra.Command {
 		Short:   "Manage projects (organizations are under `metalhost org`)",
 		Example: examples(`
   metalhost project list
-  metalhost project create my-proj --org acme --display-name "My Project"
+  metalhost project create my-proj --org acme
   metalhost project get my-proj`),
 	}
 	cmd.AddCommand(newProjectListCommand(opts))
@@ -37,6 +36,9 @@ func newProjectUpdateCommand(opts *rootOptions) *cobra.Command {
 		Short: "Update a project's display name",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("display-name") {
+				return refuse("--display-name is required")
+			}
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
 				return err
@@ -45,10 +47,7 @@ func newProjectUpdateCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			req := &projectv1.UpdateProjectRequest{Name: qualifyName(args[0], "projects/")}
-			d := displayName
-			req.DisplayName = &d
-			resp, err := client.UpdateProject(cmd.Context(), connect.NewRequest(req))
+			resp, err := client.UpdateProject(cmd.Context(), connect.NewRequest(&projectv1.UpdateProjectRequest{Name: qualifyName(args[0], "projects/"), DisplayName: &displayName}))
 			if err != nil {
 				return err
 			}
@@ -64,7 +63,7 @@ func newProjectListCommand(opts *rootOptions) *cobra.Command {
 	var parent string
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List projects (defaults to your accessible orgs)",
+		Short: "List the projects of an organization (the default one, or all of yours)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
@@ -131,7 +130,7 @@ func newProjectListCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	addPageFlags(cmd, &pages)
-	cmd.Flags().StringVar(&parent, "org", "", "parent organization to scope to (defaults to every org you have access to)")
+	cmd.Flags().StringVar(&parent, "org", "", "organization to list (defaults to --org / profile / METALHOST_ORGANIZATION; without any, all of yours)")
 	return cmd
 }
 
@@ -162,7 +161,7 @@ func newProjectCreateCommand(opts *rootOptions) *cobra.Command {
 	var displayName, parent string
 	cmd := &cobra.Command{
 		Use:   "create NAME",
-		Short: "Create project (NAME may be a bare slug or projects/my-proj)",
+		Short: "Create a project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
@@ -178,6 +177,9 @@ func newProjectCreateCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if displayName == "" {
+				displayName = lastSegment(args[0])
+			}
 			resp, err := client.CreateProject(cmd.Context(), connect.NewRequest(&projectv1.CreateProjectRequest{
 				Name:        qualifyName(args[0], "projects/"),
 				DisplayName: displayName,
@@ -189,7 +191,7 @@ func newProjectCreateCommand(opts *rootOptions) *cobra.Command {
 			return ctx.write(unwrapSingleResource(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&displayName, "display-name", "", "display name")
+	cmd.Flags().StringVar(&displayName, "display-name", "", "display name (defaults to NAME)")
 	cmd.Flags().StringVar(&parent, "org", "", "parent organization (defaults to --org / profile / METALHOST_ORGANIZATION)")
 	return cmd
 }
@@ -272,25 +274,28 @@ func newOrgCommand(opts *rootOptions) *cobra.Command {
 	var createDisplay string
 	create := &cobra.Command{
 		Use:   "create NAME",
-		Short: "Create organization (NAME may be a bare slug or organizations/acme)",
+		Short: "Create an organization, with you as its administrator",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
 			if err != nil {
 				return err
 			}
-			client, err := ctx.projectClient()
+			client, err := ctx.iamClient()
 			if err != nil {
 				return err
 			}
-			resp, err := client.CreateOrganization(cmd.Context(), connect.NewRequest(&projectv1.CreateOrganizationRequest{Name: qualifyName(args[0], "organizations/"), DisplayName: createDisplay}))
+			if createDisplay == "" {
+				createDisplay = lastSegment(args[0])
+			}
+			resp, err := client.CreateWorkspace(cmd.Context(), connect.NewRequest(&iamv1.CreateWorkspaceRequest{Slug: lastSegment(args[0]), DisplayName: createDisplay}))
 			if err != nil {
 				return err
 			}
-			return ctx.write(unwrapSingleResource(resp.Msg))
+			return ctx.write(&projectv1.Organization{Name: resp.Msg.GetOrganizationName(), DisplayName: createDisplay})
 		},
 	}
-	create.Flags().StringVar(&createDisplay, "display-name", "", "display name")
+	create.Flags().StringVar(&createDisplay, "display-name", "", "display name (defaults to NAME)")
 	cmd.AddCommand(create)
 
 	var updateOrgDisplay string
@@ -321,7 +326,7 @@ func newOrgCommand(opts *rootOptions) *cobra.Command {
 				req.RequireMfa = &r
 			}
 			if req.DisplayName == nil && req.RequireMfa == nil {
-				return errors.New("at least one of --display-name or --require-mfa must be set")
+				return refuse("nothing to change: give --display-name or --require-mfa")
 			}
 			resp, err := client.UpdateOrganization(cmd.Context(), connect.NewRequest(req))
 			if err != nil {
@@ -331,7 +336,7 @@ func newOrgCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	updateOrg.Flags().StringVar(&updateOrgDisplay, "display-name", "", "new display name")
-	updateOrg.Flags().BoolVar(&updateOrgRequireMFA, "require-mfa", false, "require MFA at login for all members with an enrolled TOTP device (P0-4)")
+	updateOrg.Flags().BoolVar(&updateOrgRequireMFA, "require-mfa", false, "give access only to members who have set up an authenticator app (yourself first)")
 	cmd.AddCommand(updateOrg)
 
 	var orgDelYes bool

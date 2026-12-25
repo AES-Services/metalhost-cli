@@ -119,21 +119,9 @@ func resolveName(cmd *cobra.Command, cc *commandContext, kindName, typed string)
 // lookUpName lists the kind and returns the whole names that typed fits. An ID wins over a
 // display name, so nobody can hide a resource by naming another one after its ID.
 func lookUpName(cmd *cobra.Command, cc *commandContext, kind nameKind, typed string) (found []string, where string, err error) {
-	scopes := []string{""}
-	switch kind.scope {
-	case "project_name":
-		project, err := requireProject(cc, "")
-		if err != nil {
-			return nil, "", err
-		}
-		scopes, where = []string{project}, " in "+project
-	case "vpc_name":
-		// A subnet is listed by its VPC, and the person has not said which.
-		vpcs, in, err := listNames(cmd, cc, nameKinds["vpc"])
-		if err != nil {
-			return nil, "", err
-		}
-		scopes, where = vpcs, in
+	scopes, where, err := scopesOf(cmd, cc, kind)
+	if err != nil {
+		return nil, "", err
 	}
 	var byID, byLabel []string
 	for _, scope := range scopes {
@@ -156,6 +144,19 @@ func lookUpName(cmd *cobra.Command, cc *commandContext, kind nameKind, typed str
 	}
 	sort.Strings(byLabel)
 	return byLabel, where, nil
+}
+
+// scopesOf returns what the list of a kind is limited to, and says it in words.
+func scopesOf(cmd *cobra.Command, cc *commandContext, kind nameKind) (scopes []string, where string, err error) {
+	switch kind.scope {
+	case "project_name":
+		project, err := requireProject(cc, "")
+		return []string{project}, " in " + project, err
+	case "vpc_name":
+		// A subnet is listed by its VPC, and the person has not said which.
+		return listNames(cmd, cc, nameKinds["vpc"])
+	}
+	return []string{""}, "", nil
 }
 
 func listNames(cmd *cobra.Command, cc *commandContext, kind nameKind) (names []string, where string, err error) {
@@ -401,12 +402,21 @@ func installNameLookup(root *cobra.Command, opts *rootOptions) {
 			return
 		}
 		cmd.Args = argumentsOf(cmd)
+		if kind := argumentKindOf(cmd); kind != "" && cmd.ValidArgsFunction == nil {
+			cmd.ValidArgsFunction = completeNames(opts, kind)
+		}
 		run := cmd.RunE
 		if run == nil {
 			return
 		}
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			opts.ctx, opts.stderr = cmd.Context(), cmd.ErrOrStderr()
+			// A command with a --datacenter of its own takes --region for it.
+			if own := cmd.LocalFlags().Lookup("datacenter"); own != nil && !own.Changed && own.Value.Type() == "string" && regionGiven(cmd) {
+				if err := cmd.Flags().Set("datacenter", opts.region); err != nil {
+					return err
+				}
+			}
 			args, err := resolveTyped(cmd, opts, args)
 			if err != nil {
 				return err
@@ -426,15 +436,19 @@ func refuseUnknownSubcommand(group *cobra.Command) {
 		if len(args) == 0 {
 			return cmd.Help()
 		}
-		message := fmt.Sprintf("`%s` has no command %q", cmd.CommandPath(), args[0])
-		if cmd.SuggestionsMinimumDistance <= 0 {
-			cmd.SuggestionsMinimumDistance = 2
-		}
-		if close := cmd.SuggestionsFor(args[0]); len(close) > 0 {
-			message += ". Did you mean " + strings.Join(close, " or ") + "?"
-		}
-		return refuse("%s\n`%s --help` lists them.", message, cmd.CommandPath())
+		return unknownSubcommand(cmd, args[0])
 	}
+}
+
+func unknownSubcommand(cmd *cobra.Command, word string) error {
+	message := fmt.Sprintf("`%s` has no command %q", cmd.CommandPath(), word)
+	if cmd.SuggestionsMinimumDistance <= 0 {
+		cmd.SuggestionsMinimumDistance = 2
+	}
+	if close := cmd.SuggestionsFor(word); len(close) > 0 {
+		message += ". Did you mean " + strings.Join(close, " or ") + "?"
+	}
+	return refuse("%s\n`%s --help` lists them.", message, cmd.CommandPath())
 }
 
 // argumentsOf checks the words after a command, and refuses extra ones where the command takes none.
@@ -449,6 +463,9 @@ func argumentsOf(cmd *cobra.Command) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if check(cmd, args) == nil {
 			return nil
+		}
+		if len(args) > 0 && cmd.HasSubCommands() {
+			return unknownSubcommand(cmd, args[0])
 		}
 		usage := strings.TrimSuffix(cmd.UseLine(), " [flags]")
 		if len(args) > 0 && !strings.Contains(cmd.Use, " ") {

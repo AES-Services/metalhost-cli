@@ -47,7 +47,13 @@ func newFakeAPI(t *testing.T, answers map[string][]string) *fakeAPI {
 		}
 		wire, _ := io.ReadAll(r.Body)
 		request := dynamicpb.NewMessage(method.Input())
-		if err := proto.Unmarshal(wire, request); err != nil {
+		asJSON := strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")
+		if asJSON {
+			err = protojson.Unmarshal(wire, request)
+		} else {
+			err = proto.Unmarshal(wire, request)
+		}
+		if err != nil {
 			t.Error(err)
 		}
 		body, _ := protojson.Marshal(request)
@@ -77,6 +83,12 @@ func newFakeAPI(t *testing.T, answers map[string][]string) *fakeAPI {
 		response := dynamicpb.NewMessage(method.Output())
 		if err := protojson.Unmarshal([]byte(answer), response); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+		if asJSON {
+			w.Header().Set("Content-Type", "application/json")
+			raw, _ := protojson.Marshal(response)
+			_, _ = w.Write(raw)
+			return
 		}
 		raw, _ := proto.Marshal(response)
 		w.Header().Set("Content-Type", "application/proto")

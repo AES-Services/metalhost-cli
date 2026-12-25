@@ -18,7 +18,7 @@ type pageFlags struct {
 func addPageFlags(cmd *cobra.Command, f *pageFlags) {
 	cmd.Flags().Int32Var(&f.pageSize, "page-size", 50, "page size")
 	cmd.Flags().StringVar(&f.pageToken, "page-token", "", "page token")
-	cmd.Flags().Int32Var(&f.limit, "limit", 0, "maximum results to request")
+	cmd.Flags().Int32Var(&f.limit, "limit", 0, "show at most this many, from one page")
 	cmd.Flags().BoolVar(&f.all, "all", false, "fetch all pages (follow next_page_token)")
 }
 

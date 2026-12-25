@@ -8,10 +8,12 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
+	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/monitoring/v1"
 )
 
 // oneRequest is one run of a command that sends one API request.
@@ -252,7 +254,7 @@ func (r *oneRequest) read(md protoreflect.MethodDescriptor, all bool) error {
 	if err != nil {
 		return err
 	}
-	if all {
+	if all || filtersRegion(r.cmd) {
 		for token := nextPageToken(first); token != ""; {
 			setPageToken(r.input, token)
 			next, err := r.cc.dynamicCall(r.cmd.Context(), md, r.input)
@@ -270,6 +272,9 @@ func (r *oneRequest) read(md protoreflect.MethodDescriptor, all bool) error {
 	narrowToRegion(r.cmd, r.cc, first)
 	if md.Name() == "GetVmNetworkInterfaces" {
 		return writeRPCResult(r.cmd.OutOrStdout(), r.cc, first)
+	}
+	if md.Name() == "QueryVMMonitoring" && r.cc.tableFormat() {
+		return r.writeMeasurements(first)
 	}
 	return r.cc.write(first)
 }
@@ -362,4 +367,21 @@ func (r *oneRequest) saveSecret(answer protoreflect.Message, file *os.File, path
 	}
 	fmt.Fprintf(r.cmd.ErrOrStderr(), "The secret is in %s. It is not shown again.\n", path)
 	return nil
+}
+
+// writeMeasurements sums up each series in one line, as "vm metrics" does.
+func (r *oneRequest) writeMeasurements(answer proto.Message) error {
+	raw, err := proto.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	var resp monitoringv1.QueryVMMonitoringResponse
+	if err := proto.Unmarshal(raw, &resp); err != nil {
+		return err
+	}
+	var rows [][]string
+	for _, series := range resp.GetSeries() {
+		rows = append(rows, append([]string{series.GetMetricId(), seriesText(series.GetDimensions())}, sampleCells(series.GetSamples(), 0)...))
+	}
+	return r.cc.writeRows(answer, []string{"METRIC", "OF", "LATEST", "MIN", "AVERAGE", "MAX", "SAMPLES", "LAST_SAMPLE(UTC)"}, rows)
 }

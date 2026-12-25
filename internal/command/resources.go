@@ -30,12 +30,8 @@ type resourceHandler struct {
 	// unscoped (no parent argument).
 	parent func(*commandContext) (string, error)
 
-	list   func(cmd *cobra.Command, c *commandContext, parent string, pages pageFlags) (proto.Message, error)
-	get    func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error)
-	remove func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error)
-
-	// names is an optional completer builder for resource names (verb arg 2).
-	names func(*rootOptions) completionFunc
+	list func(cmd *cobra.Command, c *commandContext, parent string, pages pageFlags) (proto.Message, error)
+	get  func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error)
 }
 
 func (h *resourceHandler) matches(kind string) bool {
@@ -84,14 +80,6 @@ func resourceRegistry() []*resourceHandler {
 				}
 				return invoke(cmd, cl.GetVirtualMachine, &computev1.GetVirtualMachineRequest{Name: name})
 			},
-			remove: func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error) {
-				cl, err := c.computeClient()
-				if err != nil {
-					return nil, err
-				}
-				return invoke(cmd, cl.DeleteVirtualMachine, &computev1.DeleteVirtualMachineRequest{Name: name})
-			},
-			names: vmNameCompleter,
 		},
 		{
 			kind: "ssh-key", aliases: []string{"ssh-keys", "sshkey", "key", "keys"}, title: "SSH key",
@@ -103,14 +91,6 @@ func resourceRegistry() []*resourceHandler {
 				}
 				return invokeList(cmd, cl.ListSSHKeys, &computev1.ListSSHKeysRequest{ProjectName: parent, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}, pages.all)
 			},
-			remove: func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error) {
-				cl, err := c.sshKeyClient()
-				if err != nil {
-					return nil, err
-				}
-				return invoke(cmd, cl.DeleteSSHKey, &computev1.DeleteSSHKeyRequest{Name: name})
-			},
-			names: sshKeyNameCompleter,
 		},
 		{
 			kind: "disk", aliases: []string{"disks"}, title: "Disk",
@@ -129,14 +109,6 @@ func resourceRegistry() []*resourceHandler {
 				}
 				return invoke(cmd, cl.GetDisk, &storagev1.GetDiskRequest{Name: name})
 			},
-			remove: func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error) {
-				cl, err := c.storageClient()
-				if err != nil {
-					return nil, err
-				}
-				return invoke(cmd, cl.DeleteDisk, &storagev1.DeleteDiskRequest{Name: name})
-			},
-			names: diskNameCompleter,
 		},
 		{
 			kind: "file-share", aliases: []string{"file-shares", "fileshare", "share", "shares"}, title: "File share",
@@ -148,14 +120,6 @@ func resourceRegistry() []*resourceHandler {
 				}
 				return invokeList(cmd, cl.ListFileShares, &storagev1.ListFileSharesRequest{ProjectName: parent, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}, pages.all)
 			},
-			remove: func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error) {
-				cl, err := c.storageClient()
-				if err != nil {
-					return nil, err
-				}
-				return invoke(cmd, cl.DeleteFileShare, &storagev1.DeleteFileShareRequest{Name: name})
-			},
-			names: fileShareNameCompleter,
 		},
 		{
 			kind: "network", aliases: []string{"networks", "net", "nets"}, title: "Network",
@@ -275,13 +239,6 @@ func resourceRegistry() []*resourceHandler {
 				}
 				return invoke(cmd, cl.GetSubscription, &webhooksv1.GetSubscriptionRequest{Name: name})
 			},
-			remove: func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error) {
-				cl, err := c.webhooksClient()
-				if err != nil {
-					return nil, err
-				}
-				return invoke(cmd, cl.DeleteSubscription, &webhooksv1.DeleteSubscriptionRequest{Name: name})
-			},
 		},
 		{
 			kind: "project", aliases: []string{"projects", "proj"}, title: "Project",
@@ -299,13 +256,6 @@ func resourceRegistry() []*resourceHandler {
 					return nil, err
 				}
 				return invoke(cmd, cl.GetProject, &projectv1.GetProjectRequest{Name: name})
-			},
-			remove: func(cmd *cobra.Command, c *commandContext, name string) (proto.Message, error) {
-				cl, err := c.projectClient()
-				if err != nil {
-					return nil, err
-				}
-				return invoke(cmd, cl.DeleteProject, &projectv1.DeleteProjectRequest{Name: name})
 			},
 		},
 	}

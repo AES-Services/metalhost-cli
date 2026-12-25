@@ -34,7 +34,7 @@ const (
 	testProject = "organizations/acme/projects/main"
 	testSSHKey  = "projects/main/ssh-keys/laptop"
 	// testEndpoint is no real host: requests to it go to the fake API.
-	testEndpoint = "http://api.example.test"
+	testEndpoint = "https://api.example.test"
 	testKey      = "11111111-2222-4333-8444-555555555555"
 )
 
@@ -384,9 +384,11 @@ func runSales(t *testing.T, api *salesAPI, terminal bool, answer string, args ..
 func reachAt(t *testing.T, server *httptest.Server) {
 	t.Helper()
 	saved := http.DefaultTransport
-	http.DefaultTransport = &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-	}}
+	}
+	// The server speaks no TLS; the endpoint is https:// all the same, because nothing else is accepted.
+	http.DefaultTransport = &http.Transport{DialContext: dial, DialTLSContext: dial}
 	t.Cleanup(func() { http.DefaultTransport = saved })
 }
 
@@ -1818,7 +1820,7 @@ func TestQuoteSaysWhereToAcceptIt(t *testing.T) {
 	quote := &baremetalv1.BareMetalQuote{Name: "bare-metal-quotes/q-1", OrganizationName: "organizations/acme", State: baremetalv1.BareMetalQuoteState_BARE_METAL_QUOTE_STATE_SENT,
 		Lines: []*baremetalv1.BareMetalQuoteLine{{LineNo: 1, SkuDisplayName: "Example One", Quantity: 2,
 			Stock: &baremetalv1.BareMetalStockInfo{State: baremetalv1.StockState_STOCK_STATE_SOLD_AHEAD, EtaBusinessDays: 7}}}}
-	const page = "http://app.example.test/o/acme/orders/quotes/q-1"
+	const page = "https://app.example.test/o/acme/orders/quotes/q-1"
 	api := &salesAPI{quote: quote, acceptance: &baremetalv1.PreviewBareMetalQuoteAcceptanceResponse{Quote: quote}}
 	got := runSales(t, api, false, "", "quotes", "get", "q-1", "-o", "json")
 	requireText(t, "stderr", got.stderr, "Accept it at "+page)

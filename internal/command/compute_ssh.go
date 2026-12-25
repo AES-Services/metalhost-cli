@@ -89,6 +89,9 @@ func newSSHKeyCommands(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := mustExist(cmd, ctx, "ssh-key", args[0]); err != nil {
+				return err
+			}
 			if err := askAtTerminal(cmd, yes, "", fmt.Sprintf("Delete SSH key %s? VMs that already have it keep it.", args[0])); err != nil {
 				return err
 			}
@@ -107,6 +110,5 @@ func newSSHKeyCommands(opts *rootOptions) *cobra.Command {
 	del.Flags().BoolVar(&yes, "yes", false, "delete without asking")
 
 	cmd.AddCommand(list, create, del)
-	attachNameCompleter(cmd, sshKeyNameCompleter(opts))
 	return cmd
 }

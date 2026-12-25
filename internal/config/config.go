@@ -1,10 +1,12 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -61,12 +63,25 @@ func Load(path string) (*File, error) {
 	}
 	var out File
 	if err := yaml.Unmarshal(b, &out); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the configuration file %s is not valid: %s", path, withoutValues(err))
 	}
 	if out.Profiles == nil {
 		out.Profiles = map[string]*Profile{}
 	}
+	// "prod:" with nothing below it is a profile without settings.
+	for name, prof := range out.Profiles {
+		if prof == nil {
+			out.Profiles[name] = &Profile{}
+		}
+	}
 	return &out, nil
+}
+
+var quotedValue = regexp.MustCompile("`[^`]*`")
+
+// withoutValues is a YAML error without the values it quotes: one of them can be an API key.
+func withoutValues(err error) string {
+	return quotedValue.ReplaceAllString(strings.TrimPrefix(err.Error(), "yaml: "), "a value")
 }
 
 func Save(path string, f *File) error {
@@ -87,27 +102,51 @@ func Save(path string, f *File) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	return replaceFile(path, b)
+}
+
+// replaceFile writes a new file and puts it in place of path in one step. An interrupted write then
+// leaves the old file, and the new one is readable by its owner only, whatever the old one was.
+func replaceFile(path string, content []byte) error {
+	// A link to the file stays a link.
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(content)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // ErrProfileNotFound is the selected profile missing from the config file.
 var ErrProfileNotFound = errors.New("profile not found")
 
+// ActiveName is the profile that commands use: the given one, else METALHOST_PROFILE, else the
+// current one. It is "" when none is selected, and the profile may not exist.
+func (f *File) ActiveName(given string) string {
+	return cmp.Or(strings.TrimSpace(given), strings.TrimSpace(os.Getenv("METALHOST_PROFILE")), strings.TrimSpace(f.CurrentProfile))
+}
+
+// Active is the profile that commands use, with the values of the environment in place of its own.
 func (f *File) Active(profileName string) (*Profile, string, error) {
-	if f.Profiles == nil {
-		f.Profiles = map[string]*Profile{}
-	}
-	if profileName == "" {
-		profileName = os.Getenv("METALHOST_PROFILE")
-	}
-	if profileName == "" {
-		profileName = f.CurrentProfile
-	}
+	profileName = f.ActiveName(profileName)
 	if profileName == "" {
 		return mergeEnv(&Profile{}), "", nil
 	}
-	p, ok := f.Profiles[profileName]
-	if !ok {
+	p := f.Profiles[profileName]
+	if p == nil {
 		return nil, profileName, fmt.Errorf("%w: %s", ErrProfileNotFound, profileName)
 	}
 	return mergeEnv(p), profileName, nil

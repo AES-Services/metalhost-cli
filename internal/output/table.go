@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -39,35 +40,70 @@ func renderTable(w io.Writer, value any) error {
 		_, err := fmt.Fprintln(w, value)
 		return err
 	}
-	m := unwrapResource(msg.ProtoReflect())
+	m, operation := unwrapResource(msg.ProtoReflect())
 	color := colorEnabled(w)
+	if operation != "" {
+		// Last, after whatever the resource prints: it is what --wait and "ops get" take.
+		if err := renderMessage(w, m, color); err != nil {
+			return err
+		}
+		return printPairs(w, [][2]string{{"operation", operation}}, color)
+	}
+	return renderMessage(w, m, color)
+}
+
+func renderMessage(w io.Writer, m protoreflect.Message, color bool) error {
 
 	// A resource (an order and its lines), and a response that bundles a primary resource
 	// (singular message field) with one or more sub-collections (repeated message fields) — e.g.
 	// GetTicketResponse{ticket, messages} — render as the record plus titled sub-tables, not as a
 	// bare list of the sub-collection.
 	subs := populatedRepeatedMessageFields(m)
-	if isResource(m) || (len(subs) > 0 && hasSingularMessageField(m)) {
+	getsOne := strings.HasPrefix(string(m.Descriptor().Name()), "Get") // an incident without transitions is no empty list
+	if isResource(m) || (len(subs) > 0 || getsOne) && hasSingularMessageField(m) {
 		return renderComposite(w, m, subs, color)
 	}
 	if listFD, ok := primaryListField(m); ok {
 		return renderList(w, m, listFD, color)
 	}
+	if name := string(m.Descriptor().Name()); isEmpty(m) && !isResource(m) && !getsOne && !strings.HasPrefix(name, "List") {
+		_, err := fmt.Fprintln(w, "Done.") // the answer to a change that has nothing to tell
+		return err
+	}
 	return renderRecord(w, m, color)
 }
 
-// unwrapResource returns the resource of a response that holds nothing else, so that a security
-// group reads the same, rules included, whichever command printed it.
-func unwrapResource(m protoreflect.Message) protoreflect.Message {
+func isEmpty(m protoreflect.Message) bool {
+	empty := true
+	m.Range(func(protoreflect.FieldDescriptor, protoreflect.Value) bool {
+		empty = false
+		return false
+	})
+	return empty
+}
+
+// unwrapResource returns the resource of a response that holds nothing else but the name of an
+// operation, so that a security group reads the same, rules included, whichever command printed it.
+func unwrapResource(m protoreflect.Message) (resource protoreflect.Message, operation string) {
+	if isResource(m) {
+		return m, ""
+	}
 	fields := m.Descriptor().Fields()
-	if isResource(m) || fields.Len() != 1 {
-		return m
+	for i := 0; i < fields.Len(); i++ {
+		fd := fields.Get(i)
+		switch {
+		case fd.Name() == "operation_name" && fd.Kind() == protoreflect.StringKind:
+			operation = m.Get(fd).String()
+		case resource == nil && fd.Kind() == protoreflect.MessageKind && !fd.IsList() && !fd.IsMap() && m.Has(fd):
+			resource = m.Get(fd).Message()
+		default:
+			return m, ""
+		}
 	}
-	fd := fields.Get(0)
-	if fd.Kind() != protoreflect.MessageKind || fd.IsList() || fd.IsMap() || !m.Has(fd) {
-		return m
+	if resource == nil {
+		return m, ""
 	}
-	return m.Get(fd).Message()
+	return resource, operation
 }
 
 // isResource reports whether m is a resource itself rather than an RPC's response envelope. Only a
@@ -264,11 +300,11 @@ func dropEmptyColumns(cols []column, rows [][]string) ([]column, [][]string) {
 
 // defaultText is what a field of a list means when the API leaves it out.
 var defaultText = map[protoreflect.FullName]string{
-	"aes.network.v1.FirewallRule.action":      "allow",
-	"aes.network.v1.FirewallRule.sources":     "any",
-	"aes.network.v1.SecurityGroupRule.action": "allow",
-	"aes.network.v1.SecurityGroupRule.port":   "all",
-	"aes.network.v1.FirewallRule.direction":   "ingress",
+	"aes.network.v1.FirewallRule.action":         "allow",
+	"aes.network.v1.FirewallRule.sources":        "any",
+	"aes.network.v1.SecurityGroupRule.action":    "allow",
+	"aes.network.v1.SecurityGroupRule.direction": "ingress",
+	"aes.network.v1.FirewallRule.direction":      "ingress",
 }
 
 // renderRecord prints a single resource as aligned key: value lines, recursing
@@ -461,10 +497,15 @@ func portText(port, end int64, protocol string) string {
 		return "all"
 	case port == 0:
 		return protocol
-	case end != 0 && end != port:
-		return fmt.Sprintf("%d-%d/%s", port, end, protocol)
 	}
-	return fmt.Sprintf("%d/%s", port, protocol)
+	text := strconv.FormatInt(port, 10)
+	if end != 0 && end != port {
+		text += fmt.Sprintf("-%d", end)
+	}
+	if protocol != "" {
+		text += "/" + protocol
+	}
+	return text
 }
 
 func intField(m protoreflect.Message, name string) int64 {
@@ -536,7 +577,7 @@ var listColumns = map[protoreflect.FullName][]string{
 		"name", "display_name", "state", "rules", "member_vms=VMS", "datacenter_name", "create_time_unix",
 	},
 	"aes.network.v1.SecurityGroupRule": {
-		"direction", "action", "protocol", "port", "end_port", "cidr", "security_group", "ip_family", "priority",
+		"direction", "action", "protocol", "port", "cidr", "security_group", "ip_family", "priority",
 	},
 	"aes.network.v1.LoadBalancer": {
 		"name", "display_name", "public_ipv4", "listeners", "backend_interface_ids=BACKENDS", "reconciliation.phase=STATUS", "network_name=NETWORK", "datacenter_name",
@@ -599,7 +640,7 @@ var listColumns = map[protoreflect.FullName][]string{
 		"reference", "name", "state", "monthly_total_minor", "prepayment_total_minor", "valid_until_unix", "order_name",
 	},
 	"aes.baremetal.v1.BareMetalQuoteLine": {
-		"line_no", "sku_display_name", "quantity", "stock.state", "stock.eta_business_days", "term_months", "server_monthly_minor", "ipv4_monthly_minor", "prepayment_minor",
+		"line_no", "sku_display_name", "quantity", "stock.state", "stock.eta_business_days", "in_stock_quantity", "later_eta_business_days", "unavailable_quantity", "term_months", "server_monthly_minor", "ipv4_monthly_minor", "prepayment_minor",
 	},
 	"aes.baremetal.v1.BareMetalCommitment": {
 		"name", "lease_name", "state", "term_months", "month_to_month", "monthly_price_minor", "term_end_date", "end_effective_date",
@@ -607,7 +648,8 @@ var listColumns = map[protoreflect.FullName][]string{
 	"aes.baremetal.v1.BareMetalScheduleLine": {
 		"due_date", "kind", "amount_minor", "state", "period_start_date", "period_end_date", "invoice_number",
 	},
-	"aes.baremetal.v1.BurnInCheck": {"name", "passed", "detail"},
+	"aes.baremetal.v1.BurnInCheck":   {"name", "passed", "detail"},
+	"aes.quota.v1.ProjectQuotaUsage": {"quota_key", "current_usage", "effective_limit", "limit_source"},
 	// The other commands take an ISO by its object key.
 	"aes.baremetal.v1.ISOFile": {"object_key", "status", "uploaded_at_unix", "error_message"},
 	"aes.baremetal.v1.BareMetalHandoverReport": {
@@ -657,6 +699,10 @@ func (c column) value(item protoreflect.Message) string {
 		return text
 	}
 	switch {
+	case fd.FullName() == "aes.network.v1.SecurityGroupRule.port":
+		return portText(intField(item, "port"), intField(item, "end_port"), "")
+	case fd.FullName() == "aes.network.v1.SecurityGroupRule.cidr" && !item.Has(fd) && stringField(item, "security_group") == "":
+		return "any"
 	case fd.IsList() && fd.Name() == "backend_interface_ids", fd.IsList() && fd.Name() == "member_vms":
 		return fmt.Sprint(item.Get(fd).List().Len())
 	case fd.IsList():
@@ -837,9 +883,26 @@ func isStateKey(name string) bool {
 	return name == "state" || name == "status" || name == "phase"
 }
 
+// quotaText is a number of a quota: the API writes -1 for one without a limit and for a use that is
+// not counted.
+func quotaText(field string, v protoreflect.Value) (string, bool) {
+	none := map[string]string{"effective_limit": "unlimited", "current_usage": "not counted"}[field]
+	n, isNumber := v.Interface().(int64)
+	if none == "" || !isNumber {
+		return "", false
+	}
+	if n < 0 {
+		return none, true
+	}
+	return strconv.FormatInt(n, 10), true
+}
+
 // formatValue renders a single list-cell value with human formatting.
 func formatValue(m protoreflect.Message, fd protoreflect.FieldDescriptor) string {
 	name := string(fd.Name())
+	if text, ok := quotaText(name, m.Get(fd)); ok {
+		return text
+	}
 	if !m.Has(fd) {
 		switch {
 		case strings.HasSuffix(name, "_unix"):

@@ -70,9 +70,15 @@ func TestWaitForAResourceWithoutAnOperation(t *testing.T) {
 			}
 			requireText(t, "stderr", got.stderr, "timed out after 20ms", "is still "+state(tc.making), "Check it with `metalhost ")
 
-			api = newFakeAPI(t, map[string][]string{tc.create: {tc.making}, tc.read: {noAnswer}})
+			api = newFakeAPI(t, map[string][]string{tc.create: {tc.making}, tc.read: {noAnswer, noAnswer, tc.ready}})
 			got = api.run(t, append(tc.args, "--wait")...)
-			if got.code != exitUnavailable {
+			if got.code != 0 || strings.Count(got.stderr, "The API does not answer") != 1 {
+				t.Fatalf("a short outage: code %d:\n%s", got.code, got.stderr)
+			}
+
+			api = newFakeAPI(t, map[string][]string{tc.create: {tc.making}, tc.read: {refusal + "permission_denied no"}})
+			got = api.run(t, append(tc.args, "--wait")...)
+			if got.code != exitPermission {
 				t.Fatalf("unreadable: code %d:\n%s", got.code, got.stderr)
 			}
 			requireText(t, "stderr", got.stderr, "x/1 was created, but its state could not be read")

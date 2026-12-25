@@ -2,7 +2,6 @@ package command
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,13 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"connectrpc.com/connect"
-
-	"github.com/AES-Services/metalhost-cli/internal/config"
-	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1/catalogv1connect"
 	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1/iamv1connect"
 )
 
 // stubBrowser records the addresses a command opens, and opens nothing.
@@ -98,54 +91,21 @@ func TestSignupRefusesAnUnknownInstallation(t *testing.T) {
 	}
 }
 
-// accountAPI is a fake API with one account, as it is once its email address is confirmed.
-type accountAPI struct {
-	iamv1connect.UnimplementedIamServiceHandler
-	catalogv1connect.UnimplementedCatalogServiceHandler
-	login *iamv1.LoginRequest
-}
-
-func (a *accountAPI) Login(_ context.Context, r *connect.Request[iamv1.LoginRequest]) (*connect.Response[iamv1.LoginResponse], error) {
-	a.login = r.Msg
-	return connect.NewResponse(&iamv1.LoginResponse{Secret: "session-of-the-test", Principal: "users/a"}), nil
-}
-
-func (a *accountAPI) GetCallerIdentity(_ context.Context, r *connect.Request[iamv1.GetCallerIdentityRequest]) (*connect.Response[iamv1.GetCallerIdentityResponse], error) {
-	if r.Header().Get("Authorization") != "Bearer session-of-the-test" {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("log in first"))
-	}
-	return connect.NewResponse(&iamv1.GetCallerIdentityResponse{DefaultProject: "projects/main", AccessibleOrganizations: []string{"organizations/acme"}}), nil
-}
-
-func (a *accountAPI) ListDatacenters(context.Context, *connect.Request[catalogv1.ListDatacentersRequest]) (*connect.Response[catalogv1.ListDatacentersResponse], error) {
-	return connect.NewResponse(&catalogv1.ListDatacentersResponse{}), nil
-}
-
 func TestInitSignupOpensTheWebAppThenLogsIn(t *testing.T) {
+	api := &accountAPI{orgs: []string{"organizations/acme"}, defaultProject: "projects/main"}
+	path := api.serve(t, "", nil)
 	opened := stubBrowser(t, nil)
-	api := &accountAPI{}
-	mux := http.NewServeMux()
-	mux.Handle(iamv1connect.NewIamServiceHandler(api))
-	mux.Handle(catalogv1connect.NewCatalogServiceHandler(api))
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	reachAt(t, server)
 
 	// Profile, endpoint, sign up, Enter once the account exists, then the account's login.
-	path := filepath.Join(t.TempDir(), "saved.yaml")
-	got := runCLI(t, "\n"+testEndpoint+"\n3\n\na@example.com\na long password\n", "init", "--config", path)
-	if got.code != 0 || len(*opened) != 1 || (*opened)[0] != "http://app.example.test/signup" {
+	got := runCLI(t, "\n"+accountEndpoint+"\n3\n\na@example.com\na long password\n", "init", "--config", path)
+	if got.code != 0 || len(*opened) != 1 || (*opened)[0] != "https://app.example.test/signup" {
 		t.Fatalf("code %d, opened %v:\n%s", got.code, *opened, got.stderr)
 	}
-	requireText(t, "stderr", got.stderr, "http://app.example.test/signup", "metalhost auth login --endpoint "+testEndpoint+" --oidc google")
-	if api.login.GetEmail() != "a@example.com" || api.login.GetPassword() != "a long password" {
-		t.Fatalf("logged in as %q", api.login.GetEmail())
+	requireText(t, "stderr", got.stderr, "https://app.example.test/signup", "run `metalhost init` again and pick 4")
+	if login := sent[*iamv1.LoginRequest](api); len(login) != 1 || login[0].GetEmail() != "a@example.com" || login[0].GetPassword() != "a long password" {
+		t.Fatalf("logged in with %v", login)
 	}
-	saved, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p := saved.Profiles["default"]; p == nil || p.APIKey != "session-of-the-test" || p.Project != "projects/main" || p.Organization != "organizations/acme" || p.Endpoint != testEndpoint {
+	if p := savedProfile(t, path, "default"); p.APIKey != accountKey || p.Project != "projects/main" || p.Organization != "organizations/acme" || p.Endpoint != accountEndpoint {
 		t.Fatal("the profile of the new account was not saved")
 	}
 }

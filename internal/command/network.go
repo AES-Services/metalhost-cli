@@ -15,7 +15,6 @@ import (
 func newNetworkCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "network", Aliases: []string{"networks"}, Short: "Manage tenant networks"}
 	cmd.AddCommand(newTenantNetworkCommand(opts)...)
-	attachNameCompleter(cmd, networkNameCompleter(opts))
 	return cmd
 }
 
@@ -214,7 +213,6 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 	del.Flags().StringVar(&deleteRequestID, "request-id", "", "UUID that makes retries idempotent (generated when empty)")
 	del.Flags().BoolVar(&yes, "yes", false, "delete it without asking")
 	cmd.AddCommand(del)
-	attachNameCompleter(cmd, firewallNameCompleter(opts))
 	return cmd
 }
 

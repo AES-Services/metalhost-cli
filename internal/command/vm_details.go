@@ -125,26 +125,33 @@ func metricRows(resp *computev1.GetVMMetricsResponse) [][]string {
 	scale := map[string]float64{"GiB": 1 << 30, "MB/s": 1e6}
 	var rows [][]string
 	for _, series := range resp.GetSeries() {
-		unit, samples := units[series.GetMetric()], series.GetSamples()
-		if len(samples) == 0 {
-			rows = append(rows, []string{series.GetMetric(), defaultString(unit, "-"), "-", "-", "-", "-", "0", "-"})
-			continue
-		}
-		show := func(v float64) string {
-			if by := scale[unit]; by != 0 {
-				v /= by
-			}
-			return strconv.FormatFloat(v, 'f', 2, 64)
-		}
-		low, high, sum := samples[0].GetValue(), samples[0].GetValue(), 0.0
-		for _, s := range samples {
-			low, high, sum = min(low, s.GetValue()), max(high, s.GetValue()), sum+s.GetValue()
-		}
-		last := samples[len(samples)-1]
-		rows = append(rows, []string{series.GetMetric(), defaultString(unit, "-"), show(last.GetValue()), show(low), show(sum / float64(len(samples))), show(high),
-			strconv.Itoa(len(samples)), utcTime(last.GetTimestampUnix())})
+		unit := units[series.GetMetric()]
+		rows = append(rows, append([]string{series.GetMetric(), defaultString(unit, "-")}, sampleCells(series.GetSamples(), scale[unit])...))
 	}
 	return rows
+}
+
+// sampleCells are the latest, lowest, average and highest value of a series, the number of its
+// samples and the time of the last one. by is what a value is divided by, for its unit.
+func sampleCells[S interface {
+	GetValue() float64
+	GetTimestampUnix() int64
+}](samples []S, by float64) []string {
+	if len(samples) == 0 {
+		return []string{"-", "-", "-", "-", "0", "-"}
+	}
+	show := func(v float64) string {
+		if by != 0 {
+			v /= by
+		}
+		return strconv.FormatFloat(v, 'f', 2, 64)
+	}
+	low, high, sum := samples[0].GetValue(), samples[0].GetValue(), 0.0
+	for _, s := range samples {
+		low, high, sum = min(low, s.GetValue()), max(high, s.GetValue()), sum+s.GetValue()
+	}
+	last := samples[len(samples)-1]
+	return []string{show(last.GetValue()), show(low), show(sum / float64(len(samples))), show(high), strconv.Itoa(len(samples)), utcTime(last.GetTimestampUnix())}
 }
 
 // consoleAddress is the whole address of a console: the API gives the path, and it is on the API's host.

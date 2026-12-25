@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -170,7 +169,6 @@ func addCustomerCommands(cmd *cobra.Command, opts *rootOptions) {
 	cmd.AddCommand(newDescribeCommand(opts))
 	cmd.AddCommand(newDeleteCommand(opts))
 	cmd.AddCommand(newApplyCommand(opts))
-	cmd.AddCommand(newDynamicDebugCommand(opts))
 	cmd.AddCommand(newIAMCommand(opts))
 	cmd.AddCommand(newAutomationCommand(opts))
 	cmd.AddCommand(newMonitoringCommand(opts))
@@ -248,16 +246,13 @@ func (c *commandContext) sdkConfig() (metalhost.Config, error) {
 	if strings.TrimSpace(c.profile.Endpoint) == "" {
 		return metalhost.Config{}, errors.New("endpoint is required; set METALHOST_ENDPOINT or run `metalhost profile create NAME --endpoint URL`")
 	}
-	httpClient := &http.Client{
-		Transport: metalhost.Config{
-			APIKey:    c.profile.APIKey,
-			UserAgent: c.root.userAgentString(),
-		}.RoundTripper(http.DefaultTransport),
+	if err := checkEndpoint(c.profile.Endpoint); err != nil {
+		return metalhost.Config{}, err
 	}
 	return metalhost.Config{
 		Endpoint:   c.profile.Endpoint,
 		APIKey:     c.profile.APIKey,
-		HTTPClient: httpClient,
+		HTTPClient: apiHTTPClient(c.profile.APIKey, c.root.userAgentString()),
 		UserAgent:  c.root.userAgentString(),
 	}, nil
 }
@@ -327,6 +322,10 @@ func newVersionCommand(opts *rootOptions) *cobra.Command {
 		Use:   "version",
 		Short: "Print CLI version",
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			switch strings.ToLower(opts.format) {
+			case "json", "yaml":
+				return output.Write(cmd.OutOrStdout(), opts.format, map[string]string{"version": version.Version, "commit": version.Commit, "date": version.Date})
+			}
 			return output.Write(cmd.OutOrStdout(), "table", fmt.Sprintf("%s %s (%s, %s)", opts.use, version.Version, version.Commit, version.Date))
 		},
 	}
@@ -338,8 +337,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 		Short: "Authentication helpers",
 		Example: examples(`
   metalhost auth login --email you@example.com
-  metalhost auth login --oidc google
-  METALHOST_API_KEY=mk_... metalhost auth login --api-key
+  METALHOST_API_KEY=aes_... metalhost auth login --api-key
   metalhost auth whoami`),
 	}
 	cmd.AddCommand(&cobra.Command{
@@ -371,7 +369,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 	)
 	login := &cobra.Command{
 		Use:   "login",
-		Short: "Sign in and store credentials in the active profile (email/password, OIDC, or --api-key).",
+		Short: "Sign in with an API key or with email and password, and save it in the active profile",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			modes := 0
 			if loginAPIKey {
@@ -384,10 +382,10 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 				modes++
 			}
 			if modes == 0 {
-				return errors.New("pick a mode: --email <addr>, --oidc google|github, or --api-key")
+				return errors.New("say how to sign in: --email ADDRESS, or --api-key with the key in METALHOST_API_KEY")
 			}
 			if modes > 1 {
-				return errors.New("--email, --oidc, and --api-key are mutually exclusive")
+				return errors.New("use only one of --email, --api-key and --oidc")
 			}
 			if loginAPIKey {
 				return loginWithEnvAPIKey(cmd, opts)
@@ -398,42 +396,12 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 			return oidcLogin(cmd, opts, loginOIDC)
 		},
 	}
-	login.Flags().BoolVar(&loginAPIKey, "api-key", false, "read API key from METALHOST_API_KEY")
-	login.Flags().StringVar(&loginEmail, "email", "", "sign in with email + password (prompts for password)")
-	login.Flags().StringVar(&loginOIDC, "oidc", "", "sign in via OIDC provider slug (e.g. google, github) — opens browser")
+	login.Flags().BoolVar(&loginAPIKey, "api-key", false, "sign in with the API key in METALHOST_API_KEY")
+	login.Flags().StringVar(&loginEmail, "email", "", "sign in with this email address; asks for the password")
+	login.Flags().StringVar(&loginOIDC, "oidc", "", "sign in with google or github in the browser; the API does not accept this from the CLI yet")
 	cmd.AddCommand(login)
 	authFlowsCommands(cmd, opts)
 	return cmd
-}
-
-// loginWithEnvAPIKey is the legacy --api-key path: read METALHOST_API_KEY, save to active
-// profile. Kept for back-compat with existing scripted setups.
-func loginWithEnvAPIKey(cmd *cobra.Command, opts *rootOptions) error {
-	key := strings.TrimSpace(os.Getenv("METALHOST_API_KEY"))
-	if key == "" {
-		return errors.New("set METALHOST_API_KEY before running `metalhost auth login --api-key`")
-	}
-	cfg, err := config.Load(opts.configPath)
-	if err != nil {
-		return err
-	}
-	name := opts.profile
-	if name == "" {
-		name = cfg.CurrentProfile
-	}
-	if name == "" {
-		return errors.New("select a profile first with `metalhost profile use NAME`")
-	}
-	prof := cfg.Profiles[name]
-	if prof == nil {
-		return errors.New("profile not found: " + name)
-	}
-	prof.APIKey = key
-	if err := config.Save(opts.configPath, cfg); err != nil {
-		return err
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "stored API key for profile %q\n", name)
-	return nil
 }
 
 func runWithBackground(cmd *cobra.Command, fn func(context.Context) error) error {

@@ -267,7 +267,6 @@ once, for the rest of the term. The amount is shown first.`, Args: cobra.ExactAr
 	cmd.AddCommand(update)
 
 	cmd.AddCommand(newDiskBackupCommand(opts))
-	attachNameCompleter(cmd, diskNameCompleter(opts))
 	return cmd
 }
 
@@ -355,6 +354,9 @@ network is not a VPC. Anywhere else the request is refused.`, RunE: func(cmd *co
 		if err != nil {
 			return err
 		}
+		if err := mustExist(cmd, ctx, "file-share", args[0]); err != nil {
+			return err
+		}
 		if err := confirmDestructive(cmd, fsDelYes, "Delete file share", args[0]); err != nil {
 			return err
 		}
@@ -371,7 +373,6 @@ network is not a VPC. Anywhere else the request is refused.`, RunE: func(cmd *co
 	fsDelete.Flags().BoolVar(&fsDelYes, "yes", false, "skip the interactive confirmation prompt")
 	cmd.AddCommand(fsDelete)
 
-	attachNameCompleter(cmd, fileShareNameCompleter(opts))
 	return cmd
 }
 

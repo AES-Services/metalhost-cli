@@ -157,10 +157,10 @@ func TestSSHKeyDeleteAsksAtATerminal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			asTerminal(t, tc.terminal)
-			api := newFakeAPI(t, map[string][]string{"DeleteSSHKey": {`{}`}})
+			api := newFakeAPI(t, map[string][]string{"DeleteSSHKey": {`{}`}, "ListSSHKeys": {`{"sshKeys":[{"name":"projects/p/ssh-keys/k"}]}`}})
 			api.stdin = tc.stdin
 			got := api.run(t, append([]string{"vm", "ssh-key", "delete", "projects/p/ssh-keys/k"}, tc.args...)...)
-			if len(api.calls) != tc.deleted || (got.code == 0) != (tc.deleted == 1) {
+			if len(api.sent("DeleteSSHKey")) != tc.deleted || (got.code == 0) != (tc.deleted == 1) {
 				t.Fatalf("code %d, calls %+v", got.code, api.calls)
 			}
 		})
