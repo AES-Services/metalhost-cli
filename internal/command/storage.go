@@ -368,7 +368,7 @@ network is not a VPC. Anywhere else the request is refused.`, RunE: func(cmd *co
 		if err != nil {
 			return err
 		}
-		return writeDeleted(cmd, ctx, "file-share", args[0], resp.Msg)
+		return writeDeleted(cmd, ctx, "file share", args[0], resp.Msg)
 	}}
 	fsDelete.Flags().BoolVar(&fsDelYes, "yes", false, "skip the interactive confirmation prompt")
 	cmd.AddCommand(fsDelete)

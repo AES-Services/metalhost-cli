@@ -575,7 +575,7 @@ func vmSnapshotCommand(opts *rootOptions) *cobra.Command {
 			})
 	}}
 	create.Flags().StringVar(&snapVM, "vm", "", "source VM resource name (required)")
-	create.Flags().StringVar(&snapDisplay, "display-name", "", "display name for the snapshot (required)")
+	create.Flags().StringVar(&snapDisplay, "display-name", "", "display name for the backup (required)")
 	create.Flags().StringVar(&snapRequestKey, "idempotency-key", "", "reuse this key for retries of the same capture")
 	create.Flags().StringSliceVar(&snapLabelPairs, "label", nil, "labels as key=value (repeatable)")
 	create.Flags().StringSliceVar(&snapAnnotationPairs, "annotation", nil, "annotations as key=value (repeatable)")
@@ -583,7 +583,7 @@ func vmSnapshotCommand(opts *rootOptions) *cobra.Command {
 
 	var pages pageFlags
 	var listProject, listSrc string
-	list := &cobra.Command{Use: "list", Short: "List VM snapshots in a project", RunE: func(cmd *cobra.Command, _ []string) error {
+	list := &cobra.Command{Use: "list", Short: "List the VM backups of a project", RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
@@ -600,10 +600,10 @@ func vmSnapshotCommand(opts *rootOptions) *cobra.Command {
 	}}
 	addPageFlags(list, &pages)
 	list.Flags().StringVar(&listProject, "project", "", "project (defaults to active project)")
-	list.Flags().StringVar(&listSrc, "vm", "", "filter to snapshots from this source VM")
+	list.Flags().StringVar(&listSrc, "vm", "", "only the backups of this VM")
 	cmd.AddCommand(list)
 
-	cmd.AddCommand(&cobra.Command{Use: "get NAME", Short: "Get a VM snapshot", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd.AddCommand(&cobra.Command{Use: "get NAME", Short: "Show a VM backup", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
@@ -620,12 +620,12 @@ func vmSnapshotCommand(opts *rootOptions) *cobra.Command {
 	}})
 
 	var snapDelYes bool
-	snapDelete := &cobra.Command{Use: "delete NAME", Short: "Delete a VM snapshot", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	snapDelete := &cobra.Command{Use: "delete NAME", Short: "Delete a VM backup", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, err := loadCommandContext(opts)
 		if err != nil {
 			return err
 		}
-		if err := confirmDestructive(cmd, snapDelYes, "Delete VM snapshot", args[0]); err != nil {
+		if err := confirmDestructive(cmd, snapDelYes, "Delete VM backup", args[0]); err != nil {
 			return err
 		}
 		client, err := ctx.computeClient()
@@ -636,7 +636,7 @@ func vmSnapshotCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return writeDeleted(cmd, ctx, "vm-snapshot", args[0], resp.Msg)
+		return writeDeleted(cmd, ctx, "VM backup", args[0], resp.Msg)
 	}}
 	snapDelete.Flags().BoolVar(&snapDelYes, "yes", false, "skip the interactive confirmation prompt")
 	cmd.AddCommand(snapDelete)

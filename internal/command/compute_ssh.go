@@ -103,7 +103,7 @@ func newSSHKeyCommands(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writeDeleted(cmd, ctx, "ssh-key", args[0], resp.Msg)
+			return writeDeleted(cmd, ctx, "SSH key", args[0], resp.Msg)
 		},
 	}
 

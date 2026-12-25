@@ -31,7 +31,7 @@ type nameKind struct {
 
 var nameKinds = map[string]nameKind{
 	"vm":              {title: "VM", see: "vm list", prefix: "virtual-machines/", service: "aes.compute.v1.ComputeService", list: "ListVirtualMachines", scope: "project_name"},
-	"vm-snapshot":     {title: "VM snapshot", see: "vm snapshot list", service: "aes.compute.v1.ComputeService", list: "ListVmSnapshots", scope: "project_name"},
+	"vm-snapshot":     {title: "VM backup", see: "vm snapshot list", service: "aes.compute.v1.ComputeService", list: "ListVmSnapshots", scope: "project_name"},
 	"ssh-key":         {title: "SSH key", see: "vm ssh-key list", service: "aes.compute.v1.SSHKeysService", list: "ListSSHKeys", scope: "project_name"},
 	"disk":            {title: "disk", see: "disk list", service: "aes.storage.v1.StorageService", list: "ListDisks", scope: "project_name"},
 	"disk-backup":     {title: "disk backup", see: "disk backup list", service: "aes.storage.v1.StorageService", list: "ListSnapshots", scope: "project_name"},

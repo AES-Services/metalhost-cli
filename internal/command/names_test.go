@@ -92,7 +92,7 @@ func TestDeleteSaysWhatHappens(t *testing.T) {
 	t.Run("in another project", func(t *testing.T) {
 		api := newFakeAPI(t, map[string][]string{"ListFileShares": {share}, "DeleteFileShare": {`{}`}})
 		got := api.run(t, "delete", "file-share", "projects/other/fileShares/1", "--yes")
-		if got.code != 0 || got.stdout != "Deleted file-share projects/other/fileShares/1\n" {
+		if got.code != 0 || got.stdout != "Deleted file share projects/other/fileShares/1\n" {
 			t.Fatalf("code %d:\n%s%s", got.code, got.stdout, got.stderr)
 		}
 		requireText(t, "the list", api.sent("ListFileShares")[0].body, `"projectName":"projects/other"`)

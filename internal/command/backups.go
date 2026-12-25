@@ -103,7 +103,7 @@ func newDiskBackupCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return writeDeleted(cmd, cc, "disk-backup", args[0], resp.Msg)
+		return writeDeleted(cmd, cc, "disk backup", args[0], resp.Msg)
 	}}
 	del.Flags().BoolVar(&yes, "yes", false, "skip confirmation")
 	cmd.AddCommand(del)
@@ -150,7 +150,7 @@ func newBackupScheduleCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return writeDeleted(cmd, cc, "backup-schedule", args[0], resp.Msg)
+		return writeDeleted(cmd, cc, "backup schedule", args[0], resp.Msg)
 	}}
 	del.Flags().BoolVar(&yes, "yes", false, "skip confirmation")
 	cmd.AddCommand(del)
