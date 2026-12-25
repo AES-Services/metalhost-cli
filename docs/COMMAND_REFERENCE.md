@@ -63,7 +63,7 @@ vpc  public-ip  load-balancer  security-group
 - `public-ip`: `reserve`, `attach`, `detach`, `release`, `list`, `get`. A reserved address is billed until you release it.
 - `load-balancer`: `create`, `list`, `get`, `update`, `delete`.
 - `security-group`: `create`, `list`, `get`, `update`, `delete`, `add-vm`, `remove-vm`.
-- `vm network`: one VM: `interfaces`, `internet-policy get|set`, `alias add|remove`, `public-ipv4 get|add|remove|update`, `set-default-public-ip`.
+- `vm network`: one VM: `interfaces` (also shows the network settings for a system without cloud-init), `internet-policy get|set`, `alias add|remove`, `public-ipv4 get|add|remove|update`, `set-default-public-ip`.
 - `firewall`: `create`, `list`, `delete`. Rules can allow or deny, have priorities, and forward ports (`--forward-public-ip`, `--port PUBLIC:VM/tcp`). `--port icmp` is ping. Without `--source` an inbound rule is open to the whole internet.
 
 ## Bare-metal servers
