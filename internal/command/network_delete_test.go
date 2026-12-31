@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,8 +12,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1/networkv1connect"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1/networkv1connect"
 )
 
 const (
@@ -151,7 +150,7 @@ func runNetworkDelete(t *testing.T, api *networkAPI, answer string, args ...stri
 	defer func() { waitPoll = saved }()
 	mux := http.NewServeMux()
 	mux.Handle(networkv1connect.NewNetworkServiceHandler(api))
-	server := httptest.NewServer(mux)
+	server := restServer(mux)
 	defer server.Close()
 	return runCLI(t, answer, append([]string{"--endpoint", server.URL, "network", "delete"}, args...)...)
 }

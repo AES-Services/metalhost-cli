@@ -10,8 +10,8 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 
-	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
+	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
 )
 
 func newComputeCommand(opts *rootOptions) *cobra.Command {

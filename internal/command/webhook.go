@@ -7,15 +7,15 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/webhooks/v1"
+	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/webhooks/v1"
 )
 
 const webhookEventHelp = "event type to send, such as compute.vm.create; \"compute.vm.*\" is every VM event, \"*\" is everything (repeatable)"
 
 func newWebhooksCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "webhook", Aliases: []string{"webhooks"}, Short: "Manage webhook subscriptions"}
-	cmd.AddCommand(observabilityRPC(opts, "create-from-file", "aes.webhooks.v1.WebhooksService", "CreateSubscription", true, true))
-	cmd.AddCommand(observabilityRPC(opts, "rotate", "aes.webhooks.v1.WebhooksService", "RotateSubscriptionSecret", true, true))
+	cmd.AddCommand(observabilityRPC(opts, "create-from-file", "metalhost.webhooks.v1.WebhooksService", "CreateSubscription", true, true))
+	cmd.AddCommand(observabilityRPC(opts, "rotate", "metalhost.webhooks.v1.WebhooksService", "RotateSubscriptionSecret", true, true))
 	var pages pageFlags
 	var project string
 	list := &cobra.Command{Use: "list", Short: "List webhook subscriptions", RunE: func(cmd *cobra.Command, _ []string) error {

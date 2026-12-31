@@ -19,11 +19,11 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
-// The dynamic engine calls any Metalhost RPC purely from its proto descriptor —
-// no per-service Go. It speaks the Connect unary protocol over the SDK's
-// authenticated HTTP client, marshaling requests/responses as proto-JSON into
-// dynamicpb messages. This is what lets the resource registry be discovered
-// from descriptors instead of hand-written.
+// The dynamic engine calls any method of the Metalhost API purely from its
+// proto descriptor, without per-service Go. It names the method as the generated
+// clients do, and the SDK's HTTP client sends the REST request of that method.
+// Requests and responses are proto-JSON of dynamicpb messages. This is what lets
+// the resource registry be discovered from descriptors instead of hand-written.
 
 // dynamicCall invokes the unary method described by md with the given request
 // message, returning the response as a dynamicpb message (a proto.Message that
@@ -49,7 +49,6 @@ func (c *commandContext) dynamicCall(ctx context.Context, md protoreflect.Method
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Connect-Protocol-Version", "1")
 
 	httpResp, err := cfg.Client().Do(httpReq)
 	if err != nil {

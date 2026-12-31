@@ -15,7 +15,7 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
-	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/monitoring/v1"
+	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/monitoring/v1"
 )
 
 // oneRequest is one run of a command that sends one API request.

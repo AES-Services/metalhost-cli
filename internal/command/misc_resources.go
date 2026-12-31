@@ -6,8 +6,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	auditv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/audit/v1"
-	quotav1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/quota/v1"
+	auditv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/audit/v1"
+	quotav1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/quota/v1"
 )
 
 func newQuotaCommand(opts *rootOptions) *cobra.Command {

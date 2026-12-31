@@ -16,16 +16,16 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/AES-Services/metalhost-cli/internal/config"
-	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1/catalogv1connect"
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1/iamv1connect"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1/projectv1connect"
-	supportv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/support/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/support/v1/supportv1connect"
-	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/webhooks/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/webhooks/v1/webhooksv1connect"
+	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1/catalogv1connect"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1/iamv1connect"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1/projectv1connect"
+	supportv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/support/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/support/v1/supportv1connect"
+	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/webhooks/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/webhooks/v1/webhooksv1connect"
 )
 
 const (
@@ -276,10 +276,10 @@ func (a *accountAPI) serve(t *testing.T, current string, profiles map[string]*co
 	mux.Handle(projectv1connect.NewProjectServiceHandler(a, record))
 	mux.Handle(webhooksv1connect.NewWebhooksServiceHandler(a, record))
 	mux.Handle(supportv1connect.NewSupportServiceHandler(a, record))
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(restHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.hosts = append(a.hosts, r.Host)
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 	t.Cleanup(server.Close)
 	transport := server.Client().Transport.(*http.Transport).Clone()
 	transport.TLSClientConfig.ServerName = "example.com"

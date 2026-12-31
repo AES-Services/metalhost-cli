@@ -21,8 +21,8 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"gopkg.in/yaml.v3"
 
-	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1/storagev1connect"
+	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/storage/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/storage/v1/storagev1connect"
 )
 
 // applyKind is a kind of resource that `apply` creates and changes.

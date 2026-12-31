@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
 )

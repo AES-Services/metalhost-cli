@@ -6,7 +6,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	supportv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/support/v1"
+	supportv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/support/v1"
 )
 
 // newSupportCommand wires the customer-facing support namespace. Today only the

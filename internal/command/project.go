@@ -8,8 +8,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
 )
 
 func newProjectCommand(opts *rootOptions) *cobra.Command {

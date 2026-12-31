@@ -10,10 +10,10 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1/catalogv1connect"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1/projectv1connect"
+	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1/catalogv1connect"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1/projectv1connect"
 	"github.com/AES-Services/metalhost-sdk/metalhost"
 
 	"github.com/AES-Services/metalhost-cli/internal/config"

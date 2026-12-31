@@ -3,14 +3,13 @@ package command
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1/networkv1connect"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1/networkv1connect"
 )
 
 type interfacesAPI struct {
@@ -26,7 +25,7 @@ func listInterfaces(t *testing.T, api *interfacesAPI, args ...string) cliResult 
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.Handle(networkv1connect.NewNetworkServiceHandler(api))
-	server := httptest.NewServer(mux)
+	server := restServer(mux)
 	t.Cleanup(server.Close)
 	reachAt(t, server)
 	return runCLI(t, "", append([]string{"--endpoint", testEndpoint, "--project", testProject, "vm", "network", "interfaces", "--vm", "virtual-machines/id-1"}, args...)...)

@@ -3,7 +3,6 @@ package command
 import (
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path"
 	"strings"
 	"sync"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
@@ -38,7 +36,7 @@ func newFakeAPI(t *testing.T, answers map[string][]string) *fakeAPI {
 		t.Setenv(key, "")
 	}
 	api := &fakeAPI{answers: answers}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		service, name := path.Split(strings.TrimPrefix(r.URL.Path, "/"))
 		method, err := findMethod(strings.TrimSuffix(service, "/"), name)
 		if err != nil {
@@ -47,13 +45,7 @@ func newFakeAPI(t *testing.T, answers map[string][]string) *fakeAPI {
 		}
 		wire, _ := io.ReadAll(r.Body)
 		request := dynamicpb.NewMessage(method.Input())
-		asJSON := strings.HasPrefix(r.Header.Get("Content-Type"), "application/json")
-		if asJSON {
-			err = protojson.Unmarshal(wire, request)
-		} else {
-			err = proto.Unmarshal(wire, request)
-		}
-		if err != nil {
+		if err := protojson.Unmarshal(wire, request); err != nil {
 			t.Error(err)
 		}
 		body, _ := protojson.Marshal(request)
@@ -84,16 +76,13 @@ func newFakeAPI(t *testing.T, answers map[string][]string) *fakeAPI {
 		if err := protojson.Unmarshal([]byte(answer), response); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if asJSON {
-			w.Header().Set("Content-Type", "application/json")
-			raw, _ := protojson.Marshal(response)
-			_, _ = w.Write(raw)
-			return
-		}
-		raw, _ := proto.Marshal(response)
-		w.Header().Set("Content-Type", "application/proto")
+		w.Header().Set("Content-Type", "application/json")
+		raw, _ := protojson.Marshal(response)
 		_, _ = w.Write(raw)
 	}))
+	// Go itself asks again when a connection that was used before ends without the answer to a read.
+	// Here every request has a connection of its own, so that each noAnswer reaches the program.
+	server.Config.SetKeepAlivesEnabled(false)
 	t.Cleanup(server.Close)
 	api.url = server.URL
 	return api

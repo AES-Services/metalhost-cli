@@ -9,11 +9,11 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 
-	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1/computev1connect"
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
+	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1/computev1connect"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
 )
 
 // paidInAdvance reports a billing mode whose first term is paid when the VM is created. The server

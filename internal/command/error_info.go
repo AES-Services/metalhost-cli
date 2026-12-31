@@ -11,7 +11,7 @@ import (
 )
 
 // The API's error contract: every error carries a google.rpc.ErrorInfo detail
-// (domain metalhost.net) with a stable reason (aes.errors.v1.ErrorReason without
+// (domain metalhost.net) with a stable reason (metalhost.errors.v1.ErrorReason without
 // its prefix) and metadata request_id, which support uses to find the request.
 
 const errorDomain = "metalhost.net"

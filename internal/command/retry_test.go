@@ -90,15 +90,15 @@ func TestTheRetryCommandSendsTheSameRequest(t *testing.T) {
 // "delete KIND" has always asked, also where the command it runs was released without a question.
 func TestDeleteKindNeedsAYes(t *testing.T) {
 	for kind, name := range map[string]string{
-		"vpc": "projects/p/vpcs/1", "public-ip": "projects/p/public-ips/1", "webhook": "webhook-subscriptions/1", "ssh-key": "projects/p/sshKeys/1",
+		"vpc": "projects/p/vpcs/1", "public-ip": "projects/p/public-ips/1", "webhook": "webhook-subscriptions/1", "ssh-key": "projects/p/ssh-keys/1",
 		"security-group": "projects/p/securityGroups/1", "load-balancer": "projects/p/load-balancers/1", "vm": "virtual-machines/1",
-		"disk": "projects/p/disks/1", "file-share": "projects/p/fileShares/1",
+		"disk": "projects/p/disks/1", "file-share": "projects/p/file-shares/1",
 	} {
 		for _, stdin := range []string{"", "n\n"} {
 			api := newFakeAPI(t, map[string][]string{
 				"GetVpc": {`{"vpc":{"version":"1"}}`}, "GetPublicIp": {`{"publicIp":{"generation":"1"}}`}, "GetLoadBalancer": {`{"loadBalancer":{"generation":"1"}}`},
-				"GetSubscription": {`{"subscription":{"name":"webhook-subscriptions/1"}}`}, "ListSSHKeys": {`{"sshKeys":[{"name":"projects/p/sshKeys/1"}]}`},
-				"ListFileShares": {`{"fileShares":[{"name":"projects/p/fileShares/1"}]}`}, "GetVirtualMachine": {`{"virtualMachine":{"name":"virtual-machines/1"}}`},
+				"GetSubscription": {`{"subscription":{"name":"webhook-subscriptions/1"}}`}, "ListSSHKeys": {`{"sshKeys":[{"name":"projects/p/ssh-keys/1"}]}`},
+				"ListFileShares": {`{"fileShares":[{"name":"projects/p/file-shares/1"}]}`}, "GetVirtualMachine": {`{"virtualMachine":{"name":"virtual-machines/1"}}`},
 			})
 			api.stdin = stdin
 			got := api.run(t, "delete", kind, name)
@@ -230,7 +230,7 @@ func TestAPublicIPIsNamedByItsAddress(t *testing.T) {
 
 // A key can belong to a service account, and a key that was replaced can have the name of the new one.
 func TestKeysOfServiceAccountsHaveNames(t *testing.T) {
-	accounts := `{"serviceAccounts":[{"name":"projects/p/serviceAccounts/1"}]}`
+	accounts := `{"serviceAccounts":[{"name":"serviceAccounts/1"}]}`
 	own := `{"credentials":[{"name":"automation-credentials/aa","displayName":"ci","revokedAtUnix":"5"},{"name":"automation-credentials/bb","displayName":"ci"}]}`
 	api := newFakeAPI(t, map[string][]string{"ListServiceAccounts": {accounts}, "ListCredentials": {own, `{"credentials":[{"name":"automation-credentials/cc","displayName":"deploy"}]}`}, "RevokeCredential": {`{}`}})
 	if got := api.run(t, "automation", "keys", "revoke", "deploy"); got.code != 0 {

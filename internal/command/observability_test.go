@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +33,7 @@ func TestScopedKeySecretUsesPrivateFileNotConsole(t *testing.T) {
 	}
 	secret := "mha_one-time-secret"
 	var calls int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		var req map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -99,15 +98,15 @@ func TestFollowupObservabilityRequests(t *testing.T) {
 		field  string
 		want   any
 	}{
-		{"pause", []string{"monitoring", "guest", "set-paused"}, `{"name":"virtual-machines/test","installation_id":"installation","paused":true,"request_id":"11111111-1111-4111-8111-111111111111"}`, "/aes.monitoring.v1.MonitoringService/SetEnhancedMonitoringPaused", "paused", true},
-		{"resume", []string{"monitoring", "guest", "set-paused"}, `{"name":"virtual-machines/test","installation_id":"installation","paused":false,"request_id":"22222222-2222-4222-8222-222222222222"}`, "/aes.monitoring.v1.MonitoringService/SetEnhancedMonitoringPaused", "installationId", "installation"},
-		{"project credentials", []string{"automation", "keys", "list"}, `{"all_project_credentials":true}`, "/aes.iam.v1.AutomationService/ListCredentials", "allProjectCredentials", true},
-		{"chat destination", []string{"monitoring", "destinations", "save"}, `{"destination":{"name":"alert-destinations/33333333-3333-4333-8333-333333333333","project_name":"projects/a","kind":"SLACK"},"webhook_url":"https://example.invalid/private-test","request_id":"11111111-1111-4111-8111-111111111111"}`, "/aes.monitoring.v1.AlertService/SaveAlertDestination", "webhookUrl", "https://example.invalid/private-test"},
+		{"pause", []string{"monitoring", "guest", "set-paused"}, `{"name":"virtual-machines/test","installation_id":"installation","paused":true,"request_id":"11111111-1111-4111-8111-111111111111"}`, "/metalhost.monitoring.v1.MonitoringService/SetEnhancedMonitoringPaused", "paused", true},
+		{"resume", []string{"monitoring", "guest", "set-paused"}, `{"name":"virtual-machines/test","installation_id":"installation","paused":false,"request_id":"22222222-2222-4222-8222-222222222222"}`, "/metalhost.monitoring.v1.MonitoringService/SetEnhancedMonitoringPaused", "installationId", "installation"},
+		{"project credentials", []string{"automation", "keys", "list"}, `{"all_project_credentials":true}`, "/metalhost.iam.v1.AutomationService/ListCredentials", "allProjectCredentials", true},
+		{"chat destination", []string{"monitoring", "destinations", "save"}, `{"destination":{"name":"alert-destinations/33333333-3333-4333-8333-333333333333","project_name":"projects/a","kind":"SLACK"},"webhook_url":"https://example.invalid/private-test","request_id":"11111111-1111-4111-8111-111111111111"}`, "/metalhost.monitoring.v1.AlertService/SaveAlertDestination", "webhookUrl", "https://example.invalid/private-test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := isolatedMonitoringCLI(t)
 			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				if r.URL.Path != tc.method {
 					t.Errorf("unexpected RPC: %s", r.URL.Path)
@@ -161,9 +160,9 @@ func TestGuestEnrollmentDoesNotPerformPowerOperations(t *testing.T) {
 		t.Setenv(env, "")
 	}
 	var calls []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.URL.Path)
-		if r.URL.Path != "/aes.monitoring.v1.MonitoringService/EnableEnhancedMonitoring" {
+		if r.URL.Path != "/metalhost.monitoring.v1.MonitoringService/EnableEnhancedMonitoring" {
 			t.Errorf("unexpected power or other RPC: %s", r.URL.Path)
 		}
 		var body map[string]any
