@@ -288,13 +288,10 @@ func (r *oneRequest) read(md protoreflect.MethodDescriptor, all bool) error {
 		clearNextPageToken(first)
 	}
 	narrowToRegion(r.cmd, r.cc, first)
-	if md.Name() == "GetVmNetworkInterfaces" {
-		return writeRPCResult(r.cmd.OutOrStdout(), r.cc, first)
-	}
 	if md.Name() == "QueryVMMonitoring" && r.cc.tableFormat() {
 		return r.writeMeasurements(first)
 	}
-	return r.cc.write(first)
+	return writeRPCResult(r.cc, first)
 }
 
 // change sends a request that changes something. A request with an ID can be sent again without

@@ -28,6 +28,8 @@ metalhost vm from-backup --snapshot before-upgrade --display-name restored --ssh
 
 `vm from-backup` creates a new VM with a copy of every disk. The first VM is not changed. The new one has its own addresses and is billed by the hour unless you choose a monthly `--billing-mode`. It gets the size of the old VM unless you say another with `--vcpus`, `--ram-gib` and `--cpu-class`; this is also how you change the CPU class of a VM.
 
+A VM that you [installed from an ISO](../README.md#install-a-vm-from-an-iso) can be backed up as a whole only after `metalhost vm eject-iso`. Restore its backup without `--ssh-key-name`: it is refused there, and you sign in as you did on the old VM.
+
 ## Automatic backups
 
 ```sh

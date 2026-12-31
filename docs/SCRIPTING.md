@@ -155,6 +155,21 @@ The project and the datacenter come from the settings in use unless the file has
 - Exit 2 with "nothing new was created": the key belongs to an earlier create that failed or was cancelled, or whose VM is deleted. Use a new `--idempotency-key` to create the VM again.
 - Exit 1 with "nothing new was created": the key belongs to a create with another manifest. The VM was not changed.
 
+## Install a VM from an ISO
+
+```sh
+metalhost vm create --hostname web-1 --vcpus 4 --ram-gib 16 --cpu-class cascadelake \
+  --install-iso baremetal-isos/orgs/acme/installer.iso --disk-size-gib 50 --wait
+metalhost vm console web-1 --type vnc -o json
+# when the system is installed and the ISO is unmounted in it
+metalhost vm eject-iso web-1 --yes --wait
+```
+
+Use the object key of the ISO, as `metalhost baremetal iso list -q` prints it. In a manifest it is `installIso` under `boot`, next to `diskGib`; a file name is not accepted there.
+
+- `--wait` waits for up to an hour for such a VM, unless you set `--wait-timeout`. After a timeout the create goes on: wait for it with `metalhost ops wait OPERATION`, and do not create the VM again.
+- `vm eject-iso --wait` exits with status 1 when the system in the VM still uses the ISO. Unmount it or stop the VM, and eject again. To eject an ISO that is already ejected is no error.
+
 ## Order a server
 
 An order takes money and commits your organization to a contract, so a script has to state the terms version and the price it accepts:

@@ -15,16 +15,27 @@ type completionFunc func(*cobra.Command, []string, string) ([]string, cobra.Shel
 // completionTime is how long a TAB may take. The shell shows nothing while it waits.
 var completionTime = 3 * time.Second
 
-// completeNames suggests the names of one kind of resource for the first argument: the display name
-// or hostname, and the ID of what has none or shares it. Any error (no project, network failure)
-// yields no suggestions rather than a broken prompt.
+// completeNames suggests the names of one kind of resource for the first argument.
 func completeNames(opts *rootOptions, kindName string) completionFunc {
+	complete := completeFlag(opts, kindName)
 	return func(cmd *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
-		kind := nameKinds[kindName]
-		if len(args) > 0 || kind.list == "" {
+		if len(args) > 0 {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		cc, err := loadCommandContext(opts)
+		return complete(cmd, args, typed)
+	}
+}
+
+// completeFlag suggests the names of one kind of resource for a flag: the display name or hostname,
+// and the ID of what has none or shares it. Any error (no project, network failure) yields no
+// suggestions rather than a broken prompt.
+func completeFlag(opts *rootOptions, kindName string) completionFunc {
+	return func(cmd *cobra.Command, _ []string, typed string) ([]string, cobra.ShellCompDirective) {
+		kind := nameKinds[kindName]
+		if kind.list == "" {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		cc, err := typedContext(cmd, opts)
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}

@@ -1872,6 +1872,14 @@ func TestQuoteSaysWhereToAcceptIt(t *testing.T) {
 		t.Fatalf("all in stock:\n%s", got.stderr)
 	}
 
+	quote.Lines[0].RemoteConsole = baremetalv1.RemoteConsole_REMOTE_CONSOLE_AVAILABLE
+	quote.Lines = append(quote.Lines, &baremetalv1.BareMetalQuoteLine{LineNo: 2, SkuDisplayName: "Example Two", RemoteConsole: baremetalv1.RemoteConsole_REMOTE_CONSOLE_NONE})
+	got = runSales(t, api, false, "", "quotes", "get", "q-1")
+	requireText(t, "stderr", got.stderr, "Remote console of Example Two: none. If you can no longer sign in to the server, only a reinstall helps")
+	if strings.Contains(got.stderr, "Remote console of Example One") {
+		t.Fatalf("a server with a console:\n%s", got.stderr)
+	}
+
 	if got := appPage("https://api.example.com", "organizations/acme", "orders"); got != "https://app.example.com/o/acme/orders" {
 		t.Fatalf("page %q", got)
 	}

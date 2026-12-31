@@ -299,7 +299,12 @@ func renewalTexts(s *baremetalv1.BareMetalInstance, now time.Time) (notice, ques
 // The API refuses them on a server it installed from the catalog; other servers still take them.
 const (
 	notForCatalogServers = "not for servers installed from the catalog"
-	ownBootOnlyLong      = `These commands choose what a server boots from. They are refused on a server installed from
+	isoLong              = `The library holds the install ISOs of your organization. Install a VM from one with
+"metalhost vm create --install-iso", or mount one on a server with "iso attach".
+
+"iso attach" is refused on a server installed from the catalog, which boots the operating system it
+was installed with. To change that one, use "metalhost baremetal reinstall NAME".`
+	ownBootOnlyLong = `These commands choose what a server boots from. They are refused on a server installed from
 the catalog, which boots the operating system it was installed with. To change that one, use
 "metalhost baremetal reinstall NAME".`
 )
@@ -403,7 +408,7 @@ stored setup script runs again, unless you give another one or --remove-user-dat
 			return ctx.write(unwrapSingleResource(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&osImage, "os-image", "", "image id of the new operating system, like debian-12 for Debian 12 (empty keeps the current one). The reinstall page of the web app shows the systems on offer")
+	cmd.Flags().StringVar(&osImage, "os-image", "", "image id of the new operating system, like debian-12 for Debian 12 (empty keeps the current one). \"metalhost vm image list\" lists the images, and the reinstall page of the web app shows the systems on offer")
 	cmd.Flags().StringVar(&customImageURL, "custom-image-url", "", "direct image URL (overrides --os-image; "+notForCatalogServers+")")
 	cmd.Flags().StringVar(&hostname, "hostname", "", "cloud-init hostname override")
 	cmd.Flags().StringVar(&linuxUser, "user", "", "cloud-init login username override")
@@ -590,7 +595,7 @@ func bmBootDeviceCommand(opts *rootOptions) *cobra.Command {
 // --- ISO library (bring-your-own-OS) ------------------------------------------------------
 
 func bmISOCommand(opts *rootOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "iso", Short: "Manage the org's install-ISO library + virtual media (" + notForCatalogServers + ")", Long: ownBootOnlyLong}
+	cmd := &cobra.Command{Use: "iso", Short: "Manage the organization's install ISOs, for VMs and servers, and mount one on a server", Long: isoLong}
 	cmd.AddCommand(
 		bmISOListCommand(opts),
 		bmISOUploadURLCommand(opts),
@@ -737,7 +742,7 @@ func bmISODeleteCommand(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "project whose org owns the library (defaults to active profile project)")
-	cmd.Flags().StringVar(&objectKey, "object-key", "", `ISO object key, as "metalhost baremetal iso list" shows it (required)`)
+	cmd.Flags().StringVar(&objectKey, "object-key", "", `the ISO: its file name or object key, from "metalhost baremetal iso list" (required)`)
 	cmd.Flags().BoolVar(&yes, "yes", false, "skip the interactive confirmation prompt")
 	_ = cmd.MarkFlagRequired("object-key")
 	return cmd
@@ -747,7 +752,7 @@ func bmISOAttachCommand(opts *rootOptions) *cobra.Command {
 	var objectKey string
 	cmd := &cobra.Command{
 		Use:   "attach NAME",
-		Short: "Mount a library ISO as the host's BMC virtual CD",
+		Short: "Mount a library ISO as the host's BMC virtual CD (" + notForCatalogServers + ")",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, err := loadCommandContext(opts)
@@ -768,7 +773,7 @@ func bmISOAttachCommand(opts *rootOptions) *cobra.Command {
 			return ctx.write(unwrapSingleResource(resp.Msg))
 		},
 	}
-	cmd.Flags().StringVar(&objectKey, "object-key", "", `ISO object key, as "metalhost baremetal iso list" shows it (required)`)
+	cmd.Flags().StringVar(&objectKey, "object-key", "", `the ISO: its file name or object key, from "metalhost baremetal iso list" (required)`)
 	_ = cmd.MarkFlagRequired("object-key")
 	return cmd
 }

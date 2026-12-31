@@ -558,6 +558,7 @@ var listColumns = map[protoreflect.FullName][]string{
 	"metalhost.compute.v1.VmSnapshot": {
 		"name", "display_name", "state", "source_vm=VM", "size_gib", "monthly_cost_minor_decimal=MONTHLY", "create_time_unix", "error_message=ERROR",
 	},
+	"metalhost.catalog.v1.Datacenter": {"name", "display_name", "state", "vm_install_iso_offered=VM_FROM_ISO"},
 	"metalhost.storage.v1.Disk": {
 		"name", "display_name", "state", "size_gib", "attached_vm=VM", "datacenter_name", "create_time_unix", "state_message=MESSAGE",
 	},
@@ -688,6 +689,7 @@ var listTitles = map[protoreflect.FullName]string{
 	"metalhost.iam.v1.MFADevice":                 "MFA devices",
 	"metalhost.iam.v1.ApiKey":                    "API keys",
 	"metalhost.compute.v1.SSHKey":                "SSH keys",
+	"metalhost.baremetal.v1.ISOFile":             "ISOs",
 	"metalhost.network.v1.Vpc":                   "VPCs",
 	"metalhost.network.v1.PublicIp":              "public IP addresses",
 	"metalhost.network.v1.VmPublicIpv4":          "public IPv4 addresses",
@@ -1237,7 +1239,7 @@ func recordName(m protoreflect.Message) string {
 			}
 		}
 	}
-	return ""
+	return stringField(m, "object_key") // an ISO has no other name
 }
 
 // ── color ──────────────────────────────────────────────────────────────────
