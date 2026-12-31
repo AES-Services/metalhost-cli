@@ -15,8 +15,8 @@ import (
 	"github.com/AES-Services/metalhost-cli/internal/config"
 	"github.com/AES-Services/metalhost-cli/internal/output"
 	"github.com/AES-Services/metalhost-cli/internal/version"
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1/iamv1connect"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1/iamv1connect"
 	"github.com/AES-Services/metalhost-sdk/metalhost"
 )
 
@@ -336,7 +336,7 @@ func newAuthCommand(opts *rootOptions) *cobra.Command {
 		Short: "Authentication helpers",
 		Example: examples(`
   metalhost auth login --email you@example.com
-  METALHOST_API_KEY=aes_... metalhost auth login --api-key
+  METALHOST_API_KEY=mh_... metalhost auth login --api-key
   metalhost auth whoami`),
 	}
 	cmd.AddCommand(&cobra.Command{

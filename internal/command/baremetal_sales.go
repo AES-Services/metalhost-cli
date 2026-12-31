@@ -15,9 +15,9 @@ import (
 	"golang.org/x/term"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
-	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
-	baremetalv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1/baremetalv1connect"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1"
+	baremetalv1connect "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1/baremetalv1connect"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
 )
 
 // Ordering a server from the catalog: what is for sale, what an order would cost, placing it, and

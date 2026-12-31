@@ -8,10 +8,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/AES-Services/metalhost-cli/internal/config"
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
-	supportv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/support/v1"
-	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/webhooks/v1"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
+	supportv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/support/v1"
+	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/webhooks/v1"
 )
 
 func TestQuietPrintsOnlyTheSecret(t *testing.T) {

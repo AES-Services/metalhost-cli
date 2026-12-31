@@ -9,9 +9,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1/walletv1connect"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/wallet/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/wallet/v1/walletv1connect"
 )
 
 // Every organization has one billing account and one wallet, and both are named after it.
@@ -86,6 +86,18 @@ func billingAccountOr(cmd *cobra.Command, cc *commandContext, given string) (str
 	return billingAccountPrefix + slug, nil
 }
 
+// statementName completes the ID of an invoice of the wallet with the billing account in use.
+func statementName(cmd *cobra.Command, cc *commandContext, typed string) (string, error) {
+	if strings.Contains(typed, "/") {
+		return typed, nil
+	}
+	account, err := billingAccountOr(cmd, cc, "")
+	if err != nil {
+		return "", err
+	}
+	return account + "/invoices/" + typed, nil
+}
+
 // walletOr is the wallet named in args, or the one of the organization in use.
 func walletOr(cmd *cobra.Command, cc *commandContext, args []string) (string, error) {
 	if len(args) > 0 {
@@ -114,7 +126,10 @@ func walletMissing(err error, given string) error {
 }
 
 func missing(err error, kind, given, usual string) error {
-	if connect.CodeOf(err) != connect.CodeNotFound {
+	collection, _, _ := strings.Cut(usual, "/")
+	// A name of another kind has no path in the API, so nothing is asked with it.
+	otherKind := given != "" && !strings.HasPrefix(given, collection+"/") && connect.CodeOf(err) == connect.CodeInvalidArgument
+	if connect.CodeOf(err) != connect.CodeNotFound && !otherKind {
 		return err
 	}
 	message := fmt.Sprintf("the %s %s was not found, or your role in its organization does not include billing", kind, given)
@@ -702,7 +717,11 @@ func newWalletInvoiceCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		resp, err := client.GetInvoice(cmd.Context(), connect.NewRequest(&walletv1.GetInvoiceRequest{Name: args[0]}))
+		name, err := statementName(cmd, ctx, args[0])
+		if err != nil {
+			return err
+		}
+		resp, err := client.GetInvoice(cmd.Context(), connect.NewRequest(&walletv1.GetInvoiceRequest{Name: name}))
 		if err != nil {
 			return err
 		}
@@ -718,7 +737,11 @@ func newWalletInvoiceCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		resp, err := client.DownloadInvoicePDF(cmd.Context(), connect.NewRequest(&walletv1.DownloadInvoicePDFRequest{Name: args[0]}))
+		name, err := statementName(cmd, ctx, args[0])
+		if err != nil {
+			return err
+		}
+		resp, err := client.DownloadInvoicePDF(cmd.Context(), connect.NewRequest(&walletv1.DownloadInvoicePDFRequest{Name: name}))
 		if err != nil {
 			return err
 		}

@@ -95,7 +95,7 @@ func TestRequestCommandsResolve(t *testing.T) {
 		{"file-share", "get"}, {"quota", "request"}, {"project", "members", "set"},
 		{"wallet", "spend-by-project"}, {"webhook", "rotate-secret"},
 		{"iam", "mfa", "regenerate-recovery-codes"}, {"automation", "github", "setup-begin"},
-		{"monitoring", "guest", "install-collector"}, {"org", "check-slug"},
+		{"monitoring", "guest", "install-collector"},
 	} {
 		cmd := findCommand(root, path...)
 		if cmd == nil {

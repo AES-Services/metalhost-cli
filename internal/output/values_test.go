@@ -8,11 +8,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/monitoring/v1"
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
-	quotav1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/quota/v1"
-	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1"
+	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/monitoring/v1"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
+	quotav1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/quota/v1"
+	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/wallet/v1"
 )
 
 func written(t *testing.T, format string, msg proto.Message) string {

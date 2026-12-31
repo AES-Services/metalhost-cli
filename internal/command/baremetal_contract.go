@@ -9,10 +9,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
-	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
-	baremetalv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1/baremetalv1connect"
-	invoicingv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1"
-	invoicingv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1/invoicingv1connect"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1"
+	baremetalv1connect "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1/baremetalv1connect"
+	invoicingv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/invoicing/v1"
+	invoicingv1connect "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/invoicing/v1/invoicingv1connect"
 )
 
 // The contract a server ordered from the catalog runs under, its handover, and its invoices.

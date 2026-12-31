@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
 )
 
 // requestInfo is what a request command knows beyond the fields of its request.
@@ -144,10 +144,6 @@ var requestInfos = map[string]requestInfo{
 	"RemoveProjectMember": {short: "Take somebody out of a project", argument: "principal", ask: func(r *oneRequest) (string, string) {
 		return "", fmt.Sprintf("Take %s out of %s?", r.text("principal"), r.text("project_name"))
 	}},
-	"CheckSlugAvailable": {short: "Check whether the short name of an organization or project is free", argument: "slug", required: []string{"kind"}, prepare: func(r *oneRequest) error {
-		r.setText("parent", qualifyName(r.cc.profile.Organization, "organizations/"))
-		return nil
-	}, help: map[string]string{"parent": "organization of the project (defaults to the one in use)"}},
 
 	// Money
 	"GetProjectSpendBreakdown": {short: "Show what each project spent", help: map[string]string{"period": "monthly, weekly or daily"}},

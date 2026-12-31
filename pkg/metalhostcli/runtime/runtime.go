@@ -4,7 +4,7 @@
 //   - Options / Profile aliases consumers need
 //   - NewRootCommand — builds a BARE cobra root (persistent flags + version +
 //     profile management). No customer commands are attached here, and no
-//     SDK gen/aes/* packages are imported transitively.
+//     SDK gen/metalhost/* packages are imported transitively.
 //   - Runtime helpers (RuntimeFromCommand, SDKConfig, Write) for callers that
 //     want to make API calls themselves once authenticated.
 //

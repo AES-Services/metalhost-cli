@@ -32,13 +32,13 @@ type nameKind struct {
 }
 
 var nameKinds = map[string]nameKind{
-	"vm":              {title: "VM", see: "vm list", prefix: "virtual-machines/", service: "aes.compute.v1.ComputeService", list: "ListVirtualMachines", scope: "project_name"},
-	"vm-snapshot":     {title: "VM backup", see: "vm snapshot list", service: "aes.compute.v1.ComputeService", list: "ListVmSnapshots", scope: "project_name"},
-	"ssh-key":         {title: "SSH key", see: "vm ssh-key list", service: "aes.compute.v1.SSHKeysService", list: "ListSSHKeys", scope: "project_name"},
-	"disk":            {title: "disk", see: "disk list", service: "aes.storage.v1.StorageService", list: "ListDisks", scope: "project_name"},
-	"disk-backup":     {title: "disk backup", see: "disk backup list", service: "aes.storage.v1.StorageService", list: "ListSnapshots", scope: "project_name"},
-	"backup-schedule": {title: "backup schedule", see: "storage backup-schedule list", service: "aes.storage.v1.StorageService", list: "ListSnapshotSchedules", scope: "project_name"},
-	"file-share":      {title: "file share", see: "file-share list", service: "aes.storage.v1.StorageService", list: "ListFileShares", scope: "project_name"},
+	"vm":              {title: "VM", see: "vm list", prefix: "virtual-machines/", service: "metalhost.compute.v1.ComputeService", list: "ListVirtualMachines", scope: "project_name"},
+	"vm-snapshot":     {title: "VM backup", see: "vm snapshot list", service: "metalhost.compute.v1.ComputeService", list: "ListVmSnapshots", scope: "project_name"},
+	"ssh-key":         {title: "SSH key", see: "vm ssh-key list", service: "metalhost.compute.v1.SSHKeysService", list: "ListSSHKeys", scope: "project_name"},
+	"disk":            {title: "disk", see: "disk list", service: "metalhost.storage.v1.StorageService", list: "ListDisks", scope: "project_name"},
+	"disk-backup":     {title: "disk backup", see: "disk backup list", service: "metalhost.storage.v1.StorageService", list: "ListSnapshots", scope: "project_name"},
+	"backup-schedule": {title: "backup schedule", see: "storage backup-schedule list", service: "metalhost.storage.v1.StorageService", list: "ListSnapshotSchedules", scope: "project_name"},
+	"file-share":      {title: "file share", see: "file-share list", service: "metalhost.storage.v1.StorageService", list: "ListFileShares", scope: "project_name"},
 	"network":         {title: "network", see: "network list", service: networkService, list: "ListNetworks", scope: "project_name"},
 	"vpc":             {title: "VPC", see: "vpc list", service: networkService, list: "ListVpcs", scope: "project_name"},
 	"subnet":          {title: "subnet", see: "vpc subnet list --vpc VPC", service: networkService, list: "ListVpcSubnets", scope: "vpc_name"},
@@ -46,14 +46,14 @@ var nameKinds = map[string]nameKind{
 	"load-balancer":   {title: "load balancer", see: "load-balancer list", service: networkService, list: "ListLoadBalancers", scope: "project_name"},
 	"security-group":  {title: "security group", see: "security-group list", service: networkService, list: "ListSecurityGroups", scope: "project_name"},
 	"firewall-rule":   {title: "firewall rule", see: "firewall list", service: networkService, list: "ListFirewallRules", scope: "project_name"},
-	"webhook":         {title: "webhook", see: "webhook list", service: "aes.webhooks.v1.WebhooksService", list: "ListSubscriptions", scope: "project_name"},
-	"service-account": {title: "service account", see: "automation accounts list", service: "aes.iam.v1.AutomationService", list: "ListServiceAccounts", scope: "project_name"},
-	"credential":      {title: "key", see: "automation keys list", service: "aes.iam.v1.AutomationService", list: "ListCredentials", scope: "project_name"},
-	"github-trust":    {title: "GitHub trust policy", see: "automation github list", service: "aes.iam.v1.AutomationService", list: "ListGitHubTrusts", scope: "project_name"},
-	"alert-rule":      {title: "alert rule", see: "monitoring rules list", service: "aes.monitoring.v1.AlertService", list: "ListAlertRules", scope: "project_name"},
-	"destination":     {title: "alert destination", see: "monitoring destinations list", service: "aes.monitoring.v1.AlertService", list: "ListAlertDestinations", scope: "project_name"},
-	"api-key":         {title: "API key", see: "iam keys list", prefix: "api-keys/", service: "aes.iam.v1.IamService", list: "ListApiKeys"},
-	"mfa-device":      {title: "MFA device", see: "iam mfa list", service: "aes.iam.v1.IamService", list: "ListMFADevices"},
+	"webhook":         {title: "webhook", see: "webhook list", service: "metalhost.webhooks.v1.WebhooksService", list: "ListSubscriptions", scope: "project_name"},
+	"service-account": {title: "service account", see: "automation accounts list", service: "metalhost.iam.v1.AutomationService", list: "ListServiceAccounts", scope: "project_name"},
+	"credential":      {title: "key", see: "automation keys list", service: "metalhost.iam.v1.AutomationService", list: "ListCredentials", scope: "project_name"},
+	"github-trust":    {title: "GitHub trust policy", see: "automation github list", service: "metalhost.iam.v1.AutomationService", list: "ListGitHubTrusts", scope: "project_name"},
+	"alert-rule":      {title: "alert rule", see: "monitoring rules list", service: "metalhost.monitoring.v1.AlertService", list: "ListAlertRules", scope: "project_name"},
+	"destination":     {title: "alert destination", see: "monitoring destinations list", service: "metalhost.monitoring.v1.AlertService", list: "ListAlertDestinations", scope: "project_name"},
+	"api-key":         {title: "API key", see: "iam keys list", prefix: "api-keys/", service: "metalhost.iam.v1.IamService", list: "ListApiKeys"},
+	"mfa-device":      {title: "MFA device", see: "iam mfa list", service: "metalhost.iam.v1.IamService", list: "ListMFADevices"},
 	"datacenter":      {title: "datacenter", prefix: "datacenters/", idOnly: true},
 	"organization":    {title: "organization", prefix: "organizations/", idOnly: true},
 	"operation":       {title: "operation", prefix: "operations/", idOnly: true},
@@ -68,7 +68,8 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-
 
 // projectName completes the name of a project. The API knows a project as
 // organizations/ORG/projects/PROJECT, while tables show PROJECT. The organization is the active
-// one, or else that of the active project.
+// one, or else that of the active project. Without either, the API looks for projects/PROJECT in the
+// organizations of the caller.
 func (c *commandContext) projectName(typed string) string {
 	typed = strings.TrimSpace(typed)
 	slug := strings.TrimPrefix(typed, "projects/")
@@ -80,7 +81,7 @@ func (c *commandContext) projectName(typed string) string {
 		org, _, _ = strings.Cut(c.profile.Project, "/projects/")
 	}
 	if !strings.HasPrefix(org, "organizations/") {
-		return typed
+		return "projects/" + slug
 	}
 	return org + "/projects/" + slug
 }

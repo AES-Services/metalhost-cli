@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,9 +13,9 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1/computev1connect"
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1/computev1connect"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
 )
 
 // purchaseAPI is a fake API with the server's rules for idempotency keys: a VM that is paid for in
@@ -79,7 +78,7 @@ func vmCommand(t *testing.T, api *purchaseAPI) func(args ...string) cliResult {
 	api.byKey = map[string]*computev1.VirtualMachineManifest{}
 	mux := http.NewServeMux()
 	mux.Handle(computev1connect.NewComputeServiceHandler(api))
-	server := httptest.NewServer(mux)
+	server := restServer(mux)
 	t.Cleanup(server.Close)
 	return func(args ...string) cliResult {
 		t.Helper()

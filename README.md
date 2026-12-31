@@ -58,7 +58,7 @@ Without the questions of `init`:
 
 ```sh
 metalhost auth login --email you@example.com
-METALHOST_API_KEY=aes_... metalhost auth login --api-key
+METALHOST_API_KEY=mh_... metalhost auth login --api-key
 ```
 
 `auth login --api-key` checks the key and saves it in the active profile, or in a new profile `default` when there is none. `init` cannot run without somebody to answer, so use this command, or only set `METALHOST_API_KEY`, in a script. `metalhost iam sessions logout` signs out: it revokes the key in use and removes it from the profile.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
 )
 
 // stubBrowser records the addresses a command opens, and opens nothing.

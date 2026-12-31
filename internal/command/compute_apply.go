@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"gopkg.in/yaml.v3"
 
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
 )
 
 // vmApplyCommand implements `metalhost vm apply -f vm.yaml` — create a VM from a declarative

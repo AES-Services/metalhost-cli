@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
@@ -27,7 +25,7 @@ func backupCommandTest(t *testing.T, args []string, responses ...string) ([]back
 		t.Setenv(key, "")
 	}
 	calls := make(chan backupCall, 10)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		if len(parts) != 2 {
 			http.Error(w, "bad RPC path", 400)
@@ -45,7 +43,7 @@ func backupCommandTest(t *testing.T, args []string, responses ...string) ([]back
 			return
 		}
 		input := dynamicpb.NewMessage(method.Input())
-		if err := proto.Unmarshal(wire, input); err != nil {
+		if err := protojson.Unmarshal(wire, input); err != nil {
 			t.Error(err)
 			return
 		}
@@ -68,12 +66,12 @@ func backupCommandTest(t *testing.T, args []string, responses ...string) ([]back
 			t.Error(err)
 			return
 		}
-		wire, err = proto.Marshal(output)
+		wire, err = protojson.Marshal(output)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/proto")
+		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(wire)
 	}))
 	defer server.Close()
@@ -97,10 +95,10 @@ func TestBackupCommandsSendStableKeys(t *testing.T) {
 		path         string
 		field, value string
 	}{
-		{"disk", []string{"disk", "backup", "create", "projects/p/disks/d", "--idempotency-key", "retry-1"}, "/aes.storage.v1.StorageService/CreateSnapshot", "sourceDisk", "projects/p/disks/d"},
-		{"vm", []string{"vm", "backup", "create", "--vm", "virtual-machines/v", "--display-name", "save", "--idempotency-key", "retry-1"}, "/aes.compute.v1.ComputeService/SnapshotVirtualMachine", "vmName", "virtual-machines/v"},
-		{"restore-vm", []string{"vm", "from-backup", "--snapshot", "vm-snapshots/b", "--display-name", "restored", "--idempotency-key", "retry-1"}, "/aes.compute.v1.ComputeService/CreateVirtualMachineFromBackup", "vmSnapshotName", "vm-snapshots/b"},
-		{"restore-disk", []string{"disk", "create", "--from-backup", "disk-snapshots/b", "--id", "restored", "--size-gib", "10", "--idempotency-key", "retry-1"}, "/aes.storage.v1.StorageService/CreateDisk", "fromSnapshot", "disk-snapshots/b"},
+		{"disk", []string{"disk", "backup", "create", "projects/p/disks/d", "--idempotency-key", "retry-1"}, "/metalhost.storage.v1.StorageService/CreateSnapshot", "sourceDisk", "projects/p/disks/d"},
+		{"vm", []string{"vm", "backup", "create", "--vm", "virtual-machines/v", "--display-name", "save", "--idempotency-key", "retry-1"}, "/metalhost.compute.v1.ComputeService/SnapshotVirtualMachine", "vmName", "virtual-machines/v"},
+		{"restore-vm", []string{"vm", "from-backup", "--snapshot", "projects/p/vm-snapshots/b", "--display-name", "restored", "--idempotency-key", "retry-1"}, "/metalhost.compute.v1.ComputeService/CreateVirtualMachineFromBackup", "vmSnapshotName", "projects/p/vm-snapshots/b"},
+		{"restore-disk", []string{"disk", "create", "--from-backup", "projects/p/snapshots/b", "--id", "restored", "--size-gib", "10", "--idempotency-key", "retry-1"}, "/metalhost.storage.v1.StorageService/CreateDisk", "fromSnapshot", "projects/p/snapshots/b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls, err := backupCommandTest(t, tc.args)
@@ -140,7 +138,7 @@ func TestBackupScheduleCreateAndPatch(t *testing.T) {
 	}
 	for _, tc := range []struct{ flag, value, mask string }{{"enabled", "false", "enabled"}, {"keep", "4", "retentionCount"}, {"hour-utc", "0", "hourUtc"}} {
 		t.Run(tc.flag, func(t *testing.T) {
-			calls, err := backupCommandTest(t, []string{"storage", "backup-schedule", "update", "snapshot-schedules/s", "--" + tc.flag + "=" + tc.value})
+			calls, err := backupCommandTest(t, []string{"storage", "backup-schedule", "update", "projects/p/snapshot-schedules/s", "--" + tc.flag + "=" + tc.value})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,8 +154,8 @@ func TestBackupPaginationAndDelete(t *testing.T) {
 		args        []string
 		field, path string
 	}{
-		{[]string{"disk", "backup", "list", "--disk", "projects/p/disks/d", "--all"}, "diskSnapshots", "/aes.storage.v1.StorageService/ListSnapshots"},
-		{[]string{"storage", "backup-schedule", "list", "--all"}, "schedules", "/aes.storage.v1.StorageService/ListSnapshotSchedules"},
+		{[]string{"disk", "backup", "list", "--disk", "projects/p/disks/d", "--all"}, "diskSnapshots", "/metalhost.storage.v1.StorageService/ListSnapshots"},
+		{[]string{"storage", "backup-schedule", "list", "--all"}, "schedules", "/metalhost.storage.v1.StorageService/ListSnapshotSchedules"},
 	} {
 		calls, err := backupCommandTest(t, tc.args, `{"`+tc.field+`":[{"name":"first"}],"nextPageToken":"next"}`, `{"`+tc.field+`":[{"name":"second"}]}`)
 		if err != nil {
@@ -170,20 +168,20 @@ func TestBackupPaginationAndDelete(t *testing.T) {
 			t.Fatal("source filter lost")
 		}
 	}
-	calls, err := backupCommandTest(t, []string{"disk", "backup", "delete", "disk-snapshots/b", "--yes"})
-	if err != nil || len(calls) != 1 || calls[0].path != "/aes.storage.v1.StorageService/DeleteSnapshot" {
+	calls, err := backupCommandTest(t, []string{"disk", "backup", "delete", "projects/p/snapshots/b", "--yes"})
+	if err != nil || len(calls) != 1 || calls[0].path != "/metalhost.storage.v1.StorageService/DeleteSnapshot" {
 		t.Fatalf("delete: %+v, %v", calls, err)
 	}
 }
 
 func TestBackupCommandsRejectInvalidInputWithoutRPC(t *testing.T) {
 	for _, args := range [][]string{
-		{"storage", "backup-schedule", "update", "snapshot-schedules/s"},
+		{"storage", "backup-schedule", "update", "projects/p/snapshot-schedules/s"},
 		{"storage", "backup-schedule", "create", "--keep", "0"},
 		{"storage", "backup-schedule", "create", "--hour-utc", "24"},
 		{"storage", "backup-schedule", "create", "--cadence", "never"},
-		{"disk", "create", "--from-backup", "disk-snapshots/b"},
-		{"disk", "create", "--id", "d", "--from-backup", "disk-snapshots/b", "--from-image-url", "https://example.com/image"},
+		{"disk", "create", "--from-backup", "projects/p/snapshots/b"},
+		{"disk", "create", "--id", "d", "--from-backup", "projects/p/snapshots/b", "--from-image-url", "https://example.com/image"},
 	} {
 		calls, err := backupCommandTest(t, args)
 		if err == nil || len(calls) != 0 {

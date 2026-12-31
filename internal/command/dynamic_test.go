@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/types/dynamicpb"
 
 	"github.com/AES-Services/metalhost-cli/internal/config"
 )
@@ -21,7 +20,7 @@ func callDynamic(ctx context.Context, t *testing.T, endpoint string) error {
 		t.Fatal(err)
 	}
 	cc := &commandContext{root: &rootOptions{}, profile: &config.Profile{Endpoint: endpoint}}
-	_, err = cc.dynamicCall(ctx, md, dynamicpb.NewMessage(md.Input()))
+	_, err = cc.dynamicCall(ctx, md, newRequest(md, map[string]string{"name": "projects/p/disks/d"}))
 	if err == nil {
 		t.Fatal("the call did not fail")
 	}
@@ -34,7 +33,7 @@ func TestDynamicCallCodeOfAnAnswerThatIsNotFromTheAPI(t *testing.T) {
 		401: connect.CodeUnauthenticated, 403: connect.CodePermissionDenied, 404: connect.CodeUnimplemented, 429: connect.CodeUnavailable,
 		500: connect.CodeUnknown, 502: connect.CodeUnavailable, 503: connect.CodeUnavailable, 504: connect.CodeUnavailable,
 	} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := restServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "<html>gateway page</html>", status)
 		}))
 		err := callDynamic(t.Context(), t, server.URL)

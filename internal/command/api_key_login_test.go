@@ -3,7 +3,6 @@ package command
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,8 +10,8 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/AES-Services/metalhost-cli/internal/config"
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1/iamv1connect"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1/iamv1connect"
 )
 
 // keyAPI knows whose key is whose.
@@ -39,7 +38,7 @@ func keyLogin(t *testing.T, key string, before func(endpoint string) *config.Fil
 		"Bearer ann-2": {Principal: "users/ann", AccessibleOrganizations: []string{"organizations/a"}},
 		"Bearer bob-1": {Principal: "users/bob", AccessibleOrganizations: []string{"organizations/b"}},
 	}}))
-	server := httptest.NewServer(mux)
+	server := restServer(mux)
 	t.Cleanup(server.Close)
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if before != nil {

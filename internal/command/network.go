@@ -8,7 +8,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
 )
 
 func newNetworkCommand(opts *rootOptions) *cobra.Command {
@@ -88,6 +89,19 @@ func newTenantNetworkCommand(opts *rootOptions) []*cobra.Command {
 	return []*cobra.Command{list, create, newNetworkDeleteCommand(opts)}
 }
 
+// projectOfVM is the project that a VM is in. The active one can be another.
+func projectOfVM(cmd *cobra.Command, cc *commandContext, vm string) (string, error) {
+	client, err := cc.computeClient()
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.GetVirtualMachine(cmd.Context(), connect.NewRequest(&computev1.GetVirtualMachineRequest{Name: vm}))
+	if err != nil {
+		return "", err
+	}
+	return resp.Msg.GetVirtualMachine().GetProjectName(), nil
+}
+
 func newFirewallCommand(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "firewall", Short: "Manage firewall rules"}
 	var pages pageFlags
@@ -101,10 +115,16 @@ func newFirewallCommand(opts *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		// A VM says which project it is in, and the active one can be another.
 		project := ""
-		if vm == "" {
-			project = ctx.profile.Project
+		if vm != "" {
+			project, err = projectOfVM(cmd, ctx, vm)
+			// A key that may only see networks works in the active project.
+			if err != nil && connect.CodeOf(err) != connect.CodePermissionDenied {
+				return err
+			}
+		}
+		if project, err = requireProject(ctx, project); err != nil {
+			return err
 		}
 		return doList(cmd, ctx, client.ListFirewallRules, &networkv1.ListFirewallRulesRequest{ProjectName: project, TargetVm: vm, PageSize: effectivePageSize(pages), PageToken: pages.pageToken}, pages.all)
 	}}

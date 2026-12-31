@@ -52,6 +52,29 @@ func TestNameOnALaterPage(t *testing.T) {
 	requireText(t, "the request", api.only(t, "GetVpcSubnet").body, `"projects/p/vpcs/2/subnets/7"`)
 }
 
+// The organization of a project can be unknown. The API then looks in all those of the caller.
+func TestAProjectWithoutItsOrganization(t *testing.T) {
+	for typed, want := range map[string]string{"web": "projects/web", "projects/web": "projects/web", "organizations/acme/projects/web": "organizations/acme/projects/web"} {
+		api := newFakeAPI(t, map[string][]string{"ListDisks": {`{}`}})
+		if got := api.run(t, "disk", "list", "--project", typed); got.code != 0 {
+			t.Fatal(got.stderr)
+		}
+		requireText(t, typed, api.only(t, "ListDisks").body, `"projectName":"`+want+`"`)
+	}
+}
+
+// A name of another kind is refused before anything is sent.
+func TestANameOfAnotherKind(t *testing.T) {
+	api := newFakeAPI(t, map[string][]string{"GetDisk": {`{}`}, "DeleteDisk": {`{}`}})
+	for _, args := range [][]string{{"disk", "get", "virtual-machines/1"}, {"disk", "delete", "virtual-machines/1", "--yes"}} {
+		got := api.run(t, args...)
+		if got.code != exitInvalid || len(api.calls) != 0 {
+			t.Fatalf("%v: code %d, calls %+v:\n%s", args, got.code, api.calls, got.stderr)
+		}
+		requireText(t, "stderr", got.stderr, `"virtual-machines/1" is no name of the form`)
+	}
+}
+
 func TestLabelsAreChecked(t *testing.T) {
 	for _, args := range [][]string{
 		{"disk", "create", "--size-gib", "10", "--label", "team"},
@@ -88,26 +111,26 @@ func TestDeleteRunsTheCommandOfTheKind(t *testing.T) {
 }
 
 func TestDeleteSaysWhatHappens(t *testing.T) {
-	share := `{"fileShares":[{"name":"projects/other/fileShares/1","displayName":"data"}]}`
+	share := `{"fileShares":[{"name":"projects/other/file-shares/1","displayName":"data"}]}`
 	t.Run("in another project", func(t *testing.T) {
 		api := newFakeAPI(t, map[string][]string{"ListFileShares": {share}, "DeleteFileShare": {`{}`}})
-		got := api.run(t, "delete", "file-share", "projects/other/fileShares/1", "--yes")
-		if got.code != 0 || got.stdout != "Deleted file share projects/other/fileShares/1\n" {
+		got := api.run(t, "delete", "file-share", "projects/other/file-shares/1", "--yes")
+		if got.code != 0 || got.stdout != "Deleted file share projects/other/file-shares/1\n" {
 			t.Fatalf("code %d:\n%s%s", got.code, got.stdout, got.stderr)
 		}
 		requireText(t, "the list", api.sent("ListFileShares")[0].body, `"projectName":"projects/other"`)
 	})
 	t.Run("for a script", func(t *testing.T) {
-		for format, want := range map[string]string{"json": "{}\n", "name": "projects/other/fileShares/1\n"} {
+		for format, want := range map[string]string{"json": "{}\n", "name": "projects/other/file-shares/1\n"} {
 			api := newFakeAPI(t, map[string][]string{"ListFileShares": {share}, "DeleteFileShare": {`{}`}})
-			if got := api.run(t, "file-share", "delete", "projects/other/fileShares/1", "--yes", "-o", format); got.stdout != want {
+			if got := api.run(t, "file-share", "delete", "projects/other/file-shares/1", "--yes", "-o", format); got.stdout != want {
 				t.Errorf("%s: %q", format, got.stdout)
 			}
 		}
 	})
 	// The API answers this like a share that was deleted.
 	t.Run("missing", func(t *testing.T) {
-		for _, name := range []string{"dato", "projects/other/fileShares/2"} {
+		for _, name := range []string{"dato", "projects/other/file-shares/2"} {
 			api := newFakeAPI(t, map[string][]string{"ListFileShares": {share}, "DeleteFileShare": {`{}`}})
 			got := api.run(t, "delete", "file-share", name, "--yes")
 			if got.code != exitNotFound || len(api.sent("DeleteFileShare")) != 0 {

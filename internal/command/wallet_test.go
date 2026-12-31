@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,10 +12,10 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1/iamv1connect"
-	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1/walletv1connect"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1/iamv1connect"
+	walletv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/wallet/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/wallet/v1/walletv1connect"
 )
 
 // walletAPI is a fake API for the organizations in orgs. Each has the billing account and the wallet
@@ -169,7 +168,7 @@ func runWallet(t *testing.T, api *walletAPI, terminal bool, answer string, args 
 	mux := http.NewServeMux()
 	mux.Handle(walletv1connect.NewWalletServiceHandler(api))
 	mux.Handle(iamv1connect.NewIamServiceHandler(api))
-	server := httptest.NewServer(mux)
+	server := restServer(mux)
 	defer server.Close()
 	return runCLI(t, answer, append([]string{"--endpoint", server.URL, "wallet"}, args...)...)
 }
@@ -336,6 +335,20 @@ func TestNameOfAnOrganizationIsNoWallet(t *testing.T) {
 		got := runWallet(t, &walletAPI{orgs: []string{"acme"}}, false, "", strings.Fields(tc.args)...)
 		if got.code != exitNotFound || !strings.Contains(got.stderr, tc.want) {
 			t.Errorf("%s: code %d:\n%s", tc.args, got.code, got.stderr)
+		}
+	}
+}
+
+// A table shows the ID of an invoice, and the API wants its account too.
+func TestInvoiceByItsID(t *testing.T) {
+	const whole = "billing-accounts/acme/invoices/7"
+	for _, typed := range []string{"7", whole} {
+		api := newFakeAPI(t, map[string][]string{"GetInvoice": {`{}`}, "DownloadInvoicePDF": {`{}`}})
+		for method, command := range map[string]string{"GetInvoice": "get", "DownloadInvoicePDF": "pdf"} {
+			if got := api.run(t, "--org", "acme", "wallet", "invoice", command, typed); got.code != 0 {
+				t.Fatal(got.stderr)
+			}
+			requireText(t, method, api.only(t, method).body, `"`+whole+`"`)
 		}
 	}
 }

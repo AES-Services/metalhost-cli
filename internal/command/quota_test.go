@@ -3,14 +3,13 @@ package command
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
 
-	quotav1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/quota/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/quota/v1/quotav1connect"
+	quotav1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/quota/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/quota/v1/quotav1connect"
 )
 
 type quotaAPI struct {
@@ -27,7 +26,7 @@ func TestQuotaList(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle(quotav1connect.NewQuotaServiceHandler(quotaAPI{}))
-	server := httptest.NewServer(mux)
+	server := restServer(mux)
 	t.Cleanup(server.Close)
 	if cmd := findCommand(NewRootCommand(), "quota", "list"); cmd == nil {
 		t.Fatal("no command quota list")
