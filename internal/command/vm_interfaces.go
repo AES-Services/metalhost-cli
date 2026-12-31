@@ -8,8 +8,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/monitoring/v1"
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
+	monitoringv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/monitoring/v1"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
 )

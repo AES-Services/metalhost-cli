@@ -4,8 +4,9 @@ go 1.25.0
 
 require (
 	connectrpc.com/connect v1.19.1
-	github.com/AES-Services/metalhost-sdk v1.8.5
+	github.com/AES-Services/metalhost-sdk v1.10.0
 	github.com/spf13/cobra v1.10.1
+	github.com/spf13/pflag v1.0.9
 	golang.org/x/term v0.42.0
 	google.golang.org/protobuf v1.36.11
 	gopkg.in/yaml.v3 v3.0.1
@@ -13,6 +14,5 @@ require (
 
 require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/spf13/pflag v1.0.9 // indirect
 	golang.org/x/sys v0.43.0 // indirect
 )

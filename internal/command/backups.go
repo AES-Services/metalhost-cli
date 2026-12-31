@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
-	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
+	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/storage/v1"
 )
 
 func backupRequest[T any](msg *T, key string) *connect.Request[T] {

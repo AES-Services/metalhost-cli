@@ -10,8 +10,8 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 
-	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
+	catalogv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
 )
 
 func newComputeCommand(opts *rootOptions) *cobra.Command {
@@ -107,8 +107,9 @@ With --install-iso you install the operating system yourself. The VM gets an emp
 no system. Install it in the graphical console: on the VM's page in the web app, or with
 "metalhost vm console NAME --type vnc". Then unmount the ISO in the VM and eject it with
 "metalhost vm eject-iso NAME". The installer creates the users: an SSH key, a password and --user-data
-are used only if the installed system runs cloud-init. The ISO has to start in BIOS mode, and Windows
-is not supported. It may have to be copied to the datacenter first, so --wait waits for up to an hour.
+are used only if the installed system runs cloud-init. An ISO that needs UEFI starts only in a
+datacenter that offers it, and Windows is not supported. The ISO may have to be copied to the
+datacenter first, so --wait waits for up to an hour.
 
 SSH (TCP port 22) of a new VM is open to every address, by an ordinary firewall rule that you can
 delete. With --allow-ssh=false the VM starts without that rule, and "metalhost firewall create" opens

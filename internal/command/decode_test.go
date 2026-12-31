@@ -3,19 +3,16 @@ package command
 import (
 	"bytes"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"google.golang.org/protobuf/types/dynamicpb"
 )
 
 // runPublicIPCommand runs `public-ip <args>` against a server that answers
 // every request with response.
 func runPublicIPCommand(t *testing.T, response string, args ...string) (string, error) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(response))
 	}))
@@ -59,7 +56,7 @@ func TestDynamicCallIgnoresUnknownResponseFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"publicIps":[{"name":"public-ips/a","futureField":1}],"futureTopLevel":"x"}`))
 	}))
@@ -69,7 +66,7 @@ func TestDynamicCallIgnoresUnknownResponseFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cc.dynamicCall(t.Context(), md, dynamicpb.NewMessage(md.Input())); err != nil {
+	if _, err := cc.dynamicCall(t.Context(), md, newRequest(md, map[string]string{"project_name": "projects/p"})); err != nil {
 		t.Fatalf("dynamicCall failed on a response with unknown fields: %v", err)
 	}
 }

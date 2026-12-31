@@ -6,12 +6,12 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 
-	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
-	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
-	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/webhooks/v1"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
+	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/storage/v1"
+	webhooksv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/webhooks/v1"
 )
 
 // resourceHandler describes how one resource kind maps onto its connect RPCs so

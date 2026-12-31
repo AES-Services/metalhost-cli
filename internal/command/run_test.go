@@ -5,9 +5,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
 )
 
 func TestPageTokenReflectionHelpers(t *testing.T) {

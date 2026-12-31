@@ -4,7 +4,7 @@ A script needs no login: set the key and where to work in the environment.
 
 ```sh
 export METALHOST_ENDPOINT=https://api.metalhost.net
-export METALHOST_API_KEY=aes_...
+export METALHOST_API_KEY=mh_...
 export METALHOST_ORGANIZATION=acme
 export METALHOST_PROJECT=demo
 export METALHOST_REGION=us-dal-1

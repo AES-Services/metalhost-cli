@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
 )
 
 // unaryMethod is the shape of every generated connect unary client method, e.g.

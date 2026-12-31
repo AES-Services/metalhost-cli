@@ -58,7 +58,7 @@ Without the questions of `init`:
 
 ```sh
 metalhost auth login --email you@example.com
-METALHOST_API_KEY=aes_... metalhost auth login --api-key
+METALHOST_API_KEY=mh_... metalhost auth login --api-key
 ```
 
 `auth login --api-key` checks the key and saves it in the active profile, or in a new profile `default` when there is none. `init` cannot run without somebody to answer, so use this command, or only set `METALHOST_API_KEY`, in a script. `metalhost iam sessions logout` signs out: it revokes the key in use and removes it from the profile.
@@ -148,7 +148,7 @@ metalhost vm eject-iso web-1 --wait
 
 After that, the ISO cannot be inserted into this VM again. Before that, the VM cannot be cloned or backed up as a whole.
 
-An ISO can have up to 16 GiB, and a library up to 5 ISOs. The ISO has to start in BIOS mode, and Windows is not supported. `metalhost catalog datacenter list` shows which datacenters take ISOs. The [guide](https://metalhost.com/docs/dashboard/guides/vms-install-iso) goes through an installation step by step.
+An ISO can have up to 16 GiB, and a library up to 5 ISOs. An ISO that needs UEFI starts only in a datacenter that offers it (`vmSecureBootOffered` in `metalhost catalog datacenter list -o json`), and Windows is not supported. `metalhost catalog datacenter list` shows which datacenters take ISOs. The [guide](https://metalhost.com/docs/dashboard/guides/vms-install-iso) goes through an installation step by step.
 
 ## Private networks
 

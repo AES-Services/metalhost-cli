@@ -8,7 +8,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
 )
 
 // installISOWait is how long --wait waits by itself for a VM that installs from an ISO. The server may

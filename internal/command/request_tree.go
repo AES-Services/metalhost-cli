@@ -9,7 +9,7 @@ import (
 // The commands that are one API request each: VPCs and subnets, reserved public IPs, load balancers,
 // security groups, the network of a VM, and some of other services. request_command.go makes them.
 
-const networkService = "aes.network.v1.NetworkService"
+const networkService = "metalhost.network.v1.NetworkService"
 
 type rpcSpec struct {
 	use, method string
@@ -146,36 +146,35 @@ func addRequestCommands(root *cobra.Command, opts *rootOptions) {
 	if vm := findCommand(root, "vm"); vm != nil {
 		vm.AddCommand(newVMNetworkCommand(opts))
 	}
-	attach([]string{"vm"}, "aes.compute.v1.ComputeService",
+	attach([]string{"vm"}, "metalhost.compute.v1.ComputeService",
 		rpcSpec{"quote-resize", "QuoteVirtualMachineResize"},
 		rpcSpec{"utilization", "ListVMUtilization"},
 	)
-	attach([]string{"disk"}, "aes.storage.v1.StorageService", rpcSpec{"quote-resize", "QuoteDiskResize"})
-	attach([]string{"file-share"}, "aes.storage.v1.StorageService", rpcSpec{"get", "GetFileShare"})
-	attach([]string{"quota"}, "aes.quota.v1.QuotaService",
+	attach([]string{"disk"}, "metalhost.storage.v1.StorageService", rpcSpec{"quote-resize", "QuoteDiskResize"})
+	attach([]string{"file-share"}, "metalhost.storage.v1.StorageService", rpcSpec{"get", "GetFileShare"})
+	attach([]string{"quota"}, "metalhost.quota.v1.QuotaService",
 		rpcSpec{"request", "RequestQuotaIncrease"},
 		rpcSpec{"requests", "ListMyQuotaRequests"},
 	)
 	members := &cobra.Command{Use: "members", Short: "Project-level member roles"}
-	addRPCs(members, opts, "aes.project.v1.ProjectService",
+	addRPCs(members, opts, "metalhost.project.v1.ProjectService",
 		rpcSpec{"list", "ListProjectMembers"},
 		rpcSpec{"set", "SetProjectMember"},
 		rpcSpec{"remove", "RemoveProjectMember"},
 	)
 	findCommand(root, "project").AddCommand(members)
-	attach([]string{"org"}, "aes.project.v1.ProjectService", rpcSpec{"check-slug", "CheckSlugAvailable"})
-	attach([]string{"wallet"}, "aes.wallet.v1.WalletService",
+	attach([]string{"wallet"}, "metalhost.wallet.v1.WalletService",
 		rpcSpec{"spend-by-project", "GetProjectSpendBreakdown"},
 		rpcSpec{"redeem-promo", "RedeemPromotionCode"},
 		rpcSpec{"promotion", "GetActivePromotion"},
 	)
-	attach([]string{"webhook"}, "aes.webhooks.v1.WebhooksService", rpcSpec{"rotate-secret", "RotateSubscriptionSecret"})
+	attach([]string{"webhook"}, "metalhost.webhooks.v1.WebhooksService", rpcSpec{"rotate-secret", "RotateSubscriptionSecret"})
 	findCommand(root, "webhook", "rotate-secret").Deprecated = "it prints the secret. Use `metalhost webhook rotate NAME --secret-file FILE`."
-	attach([]string{"iam", "mfa"}, "aes.iam.v1.IamService", rpcSpec{"regenerate-recovery-codes", "RegenerateRecoveryCodes"})
-	attach([]string{"automation", "github"}, "aes.iam.v1.AutomationService",
+	attach([]string{"iam", "mfa"}, "metalhost.iam.v1.IamService", rpcSpec{"regenerate-recovery-codes", "RegenerateRecoveryCodes"})
+	attach([]string{"automation", "github"}, "metalhost.iam.v1.AutomationService",
 		rpcSpec{"setup-begin", "BeginGitHubSetup"},
 		rpcSpec{"setup-get", "GetGitHubSetup"},
 		rpcSpec{"setup-submit", "SubmitGitHubSetup"},
 	)
-	attach([]string{"monitoring", "guest"}, "aes.monitoring.v1.MonitoringService", rpcSpec{"install-collector", "InstallGuestCollector"})
+	attach([]string{"monitoring", "guest"}, "metalhost.monitoring.v1.MonitoringService", rpcSpec{"install-collector", "InstallGuestCollector"})
 }

@@ -21,13 +21,13 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
-	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1/baremetalv1connect"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	invoicingv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1/invoicingv1connect"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1/projectv1connect"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1/baremetalv1connect"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	invoicingv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/invoicing/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/invoicing/v1/invoicingv1connect"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1/projectv1connect"
 )
 
 const (
@@ -359,7 +359,7 @@ func runSales(t *testing.T, api *salesAPI, terminal bool, answer string, args ..
 	mux.Handle(baremetalv1connect.NewBareMetalHandoverServiceHandler(api))
 	mux.Handle(invoicingv1connect.NewInvoicingServiceHandler(api))
 	mux.Handle(projectv1connect.NewProjectServiceHandler(api))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api.paths = append(api.paths, r.URL.Path)
 		mux.ServeHTTP(w, r)
 	}))

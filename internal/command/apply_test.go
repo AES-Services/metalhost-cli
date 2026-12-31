@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,8 +11,8 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1/storagev1connect"
+	storagev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/storage/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/storage/v1/storagev1connect"
 )
 
 // applyAPI has one disk and one backup schedule, and records what it is asked.
@@ -95,7 +94,7 @@ func newApplyAPI(t *testing.T) *applyAPI {
 	}
 	mux := http.NewServeMux()
 	mux.Handle(storagev1connect.NewStorageServiceHandler(api))
-	server := httptest.NewServer(mux)
+	server := restServer(mux)
 	t.Cleanup(server.Close)
 	t.Setenv("METALHOST_ENDPOINT", server.URL)
 	t.Setenv("METALHOST_API_KEY", "test-key")

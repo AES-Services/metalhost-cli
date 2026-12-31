@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
 )
 
 const (

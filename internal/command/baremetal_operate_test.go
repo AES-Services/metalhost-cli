@@ -9,9 +9,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	invoicingv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	invoicingv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/invoicing/v1"
 )
 
 // prepaidServer is a server without a contract, paid for three months at a time until a day that has

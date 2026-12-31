@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	"google.golang.org/protobuf/proto"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 type workloadTransport func(*http.Request) (*http.Response, error)
@@ -63,16 +63,16 @@ func TestGitHubWorkloadRunsWithoutReadingOrWritingProfiles(t *testing.T) {
 			response.Body = io.NopCloser(strings.NewReader(`{"value":"signed-assertion"}`))
 			return response, nil
 		}
-		if r.URL.Hostname() != "api.example.invalid" || r.URL.Path != "/aes.iam.v1.AutomationService/ExchangeGitHubToken" || r.Header.Get("Authorization") != "" {
+		if r.URL.Hostname() != "api.example.invalid" || r.Method != http.MethodPost || r.URL.Path != "/v1/auth/github/token" || r.Header.Get("Authorization") != "" {
 			t.Fatal("saved credentials leaked into workload exchange")
 		}
 		body, _ := io.ReadAll(r.Body)
 		var req iamv1.ExchangeGitHubTokenRequest
-		if err := proto.Unmarshal(body, &req); err != nil || req.TrustName != "github-trusts/test" || req.Assertion != "signed-assertion" {
+		if err := protojson.Unmarshal(body, &req); err != nil || req.TrustName != "github-trusts/test" || req.Assertion != "signed-assertion" {
 			t.Fatal("incorrect exchange request")
 		}
-		wire, _ := proto.Marshal(&iamv1.ExchangeGitHubTokenResponse{AccessToken: secret, TokenType: "Bearer", ExpiresAtUnix: time.Now().Add(15 * time.Minute).Unix(), ProjectName: "projects/workload"})
-		response.Header.Set("Content-Type", "application/proto")
+		wire, _ := protojson.Marshal(&iamv1.ExchangeGitHubTokenResponse{AccessToken: secret, TokenType: "Bearer", ExpiresAtUnix: time.Now().Add(15 * time.Minute).Unix(), ProjectName: "projects/workload"})
+		response.Header.Set("Content-Type", "application/json")
 		response.Body = io.NopCloser(bytes.NewReader(wire))
 		return response, nil
 	})

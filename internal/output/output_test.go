@@ -8,17 +8,17 @@ import (
 
 	"google.golang.org/protobuf/reflect/protoregistry"
 
-	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/baremetal/v1"
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/catalog/v1"
-	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/compute/v1"
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/invoicing/v1" // registers the types listColumns names
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/monitoring/v1"
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/storage/v1"
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/support/v1"
-	_ "github.com/AES-Services/metalhost-sdk/gen/go/aes/wallet/v1"
+	baremetalv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/baremetal/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/catalog/v1"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/invoicing/v1" // registers the types listColumns names
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/monitoring/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/storage/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/support/v1"
+	_ "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/wallet/v1"
 )
 
 // TestJSONRendersProtoEnumsAsStrings guards against regressing to encoding/json,

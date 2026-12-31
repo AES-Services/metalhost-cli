@@ -182,11 +182,11 @@ func TestResizeOfAnHourlyVMOnlySaysThatItRestarts(t *testing.T) {
 	requireText(t, "stderr", got.stderr, "The VM is running: it is stopped, resized and started again.")
 }
 
-const backupOfAVM = `{"snapshot":{"name":"vm-snapshots/1","gpuModel":"h100","gpuCount":1,"volumes":[{"role":"DATA","sizeGib":500},{"role":"BOOT","sizeGib":41}]}}`
+const backupOfAVM = `{"snapshot":{"name":"projects/p/vm-snapshots/1","gpuModel":"h100","gpuCount":1,"volumes":[{"role":"DATA","sizeGib":500},{"role":"BOOT","sizeGib":41}]}}`
 
 func TestMonthlyRestoreHasAKeyAndAPrice(t *testing.T) {
 	api := newFakeAPI(t, map[string][]string{"GetVmSnapshot": {backupOfAVM}, "QuoteVirtualMachine": {vmPrices}, "CreateVirtualMachineFromBackup": {pendingCreate}})
-	got := api.run(t, "vm", "from-backup", "--snapshot", "vm-snapshots/1", "--display-name", "r", "--billing-mode", "monthly-1", "--vcpus", "2", "--ram-gib", "4", "--cpu-class", "example")
+	got := api.run(t, "vm", "from-backup", "--snapshot", "projects/p/vm-snapshots/1", "--display-name", "r", "--billing-mode", "monthly-1", "--vcpus", "2", "--ram-gib", "4", "--cpu-class", "example")
 	if key := api.only(t, "CreateVirtualMachineFromBackup").key; got.code != 0 || !uuidKey.MatchString(key) {
 		t.Fatalf("code %d, key %q:\n%s", got.code, key, got.stderr)
 	}
@@ -197,7 +197,7 @@ func TestMonthlyRestoreHasAKeyAndAPrice(t *testing.T) {
 func TestMonthlyRestoreWithoutASizeHasNoPrice(t *testing.T) {
 	asTerminal(t, true)
 	api := newFakeAPI(t, map[string][]string{"CreateVirtualMachineFromBackup": {pendingCreate}})
-	args := []string{"vm", "from-backup", "--snapshot", "vm-snapshots/1", "--display-name", "r", "--billing-mode", "monthly-1"}
+	args := []string{"vm", "from-backup", "--snapshot", "projects/p/vm-snapshots/1", "--display-name", "r", "--billing-mode", "monthly-1"}
 	got := api.run(t, args...)
 	if got.code == 0 || len(api.calls) != 0 {
 		t.Fatalf("code %d, calls %+v", got.code, api.calls)
@@ -216,7 +216,7 @@ func TestLostAnswerOfACreateNamesItsKey(t *testing.T) {
 	}{
 		{"CreateVirtualMachine", createArgs()},
 		{"CloneVirtualMachine", []string{"vm", "clone", "--source", "virtual-machines/1", "--display-name", "r"}},
-		{"CreateVirtualMachineFromBackup", []string{"vm", "from-backup", "--snapshot", "vm-snapshots/1", "--display-name", "r"}},
+		{"CreateVirtualMachineFromBackup", []string{"vm", "from-backup", "--snapshot", "projects/p/vm-snapshots/1", "--display-name", "r"}},
 		{"SnapshotVirtualMachine", []string{"vm", "backup", "create", "--vm", "virtual-machines/1", "--display-name", "r"}},
 		{"CreateDisk", []string{"disk", "create", "--size-gib", "10"}},
 		{"CreateSnapshot", []string{"disk", "backup", "create", "projects/p/disks/1"}},

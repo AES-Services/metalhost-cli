@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect"
 )
 
 func TestCheckEndpoint(t *testing.T) {
@@ -89,5 +91,39 @@ func TestClientSendsNothingUnencryptedToAnotherMachine(t *testing.T) {
 	_, err := New("the-key", "test").Get("http://api.example.test/x")
 	if requests != 0 || err == nil || !strings.Contains(err.Error(), "http://api.example.test is not encrypted") {
 		t.Fatalf("%d requests, error %v", requests, err)
+	}
+}
+
+// The generated clients name a method, and the API gets the REST request of that method.
+func TestClientCallsTheRESTAPI(t *testing.T) {
+	var seen []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer api.Close()
+	get := func(body string) error {
+		resp, err := New("the-key", "test").Post(api.URL+"/metalhost.compute.v1.ComputeService/GetVirtualMachine", "application/json", strings.NewReader(body))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	if err := get(`{"name":"virtual-machines/1"}`); err != nil || len(seen) != 1 || seen[0] != "GET /v1/vms/1" {
+		t.Fatalf("requests %q, error %v", seen, err)
+	}
+	// What has no path is a mistake in the request, and not an API that does not answer.
+	for body, want := range map[string]string{`{}`: "name is empty", `{"name":"disks/1"}`: `"disks/1" is no name of the form virtual-machines/{}`} {
+		err := get(body)
+		if connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "ComputeService/GetVirtualMachine: name") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	api.Close()
+	if err := get(`{"name":"virtual-machines/1"}`); err == nil || connect.CodeOf(err) == connect.CodeInvalidArgument {
+		t.Errorf("no API: %v", err)
+	}
+	if len(seen) != 1 {
+		t.Errorf("requests %q", seen)
 	}
 }

@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1/iamv1connect"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1/iamv1connect"
 	"github.com/spf13/cobra"
 )
 
@@ -45,7 +45,7 @@ func newGitHubWorkloadCommand(opts *rootOptions) *cobra.Command {
 			return err
 		}
 		maskGitHubSecret(cmd.ErrOrStderr(), proof)
-		api := iamv1connect.NewAutomationServiceClient(client, strings.TrimSuffix(endpoint, "/"), connect.WithReadMaxBytes(64<<10))
+		api := iamv1connect.NewAutomationServiceClient(apiHTTPClient("", opts.userAgentString()), strings.TrimSuffix(endpoint, "/"), connect.WithReadMaxBytes(64<<10))
 		ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 		defer cancel()
 		result, err := api.ExchangeGitHubToken(ctx, connect.NewRequest(&iamv1.ExchangeGitHubTokenRequest{TrustName: trust, Assertion: proof}))

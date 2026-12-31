@@ -2,23 +2,34 @@ package command
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1/networkv1connect"
+	computev1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/compute/v1/computev1connect"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1/networkv1connect"
 )
 
 type firewallAPI struct {
 	networkv1connect.UnimplementedNetworkServiceHandler
+	computev1connect.UnimplementedComputeServiceHandler
+	noVMs   bool // the key may only see networks
 	listed  *networkv1.ListFirewallRulesRequest
 	created *networkv1.CreateFirewallRuleRequest
 	deleted string
+}
+
+func (a *firewallAPI) GetVirtualMachine(_ context.Context, r *connect.Request[computev1.GetVirtualMachineRequest]) (*connect.Response[computev1.GetVirtualMachineResponse], error) {
+	if a.noVMs {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("no"))
+	}
+	return connect.NewResponse(&computev1.GetVirtualMachineResponse{VirtualMachine: &computev1.VirtualMachine{Name: r.Msg.GetName(), ProjectName: "projects/other"}}), nil
 }
 
 func (a *firewallAPI) ListFirewallRules(_ context.Context, r *connect.Request[networkv1.ListFirewallRulesRequest]) (*connect.Response[networkv1.ListFirewallRulesResponse], error) {
@@ -47,7 +58,8 @@ func runFirewall(t *testing.T, api *firewallAPI, terminal bool, answer string, a
 	defer func() { stdinIsTerminal = saved }()
 	mux := http.NewServeMux()
 	mux.Handle(networkv1connect.NewNetworkServiceHandler(api))
-	server := httptest.NewServer(mux)
+	mux.Handle(computev1connect.NewComputeServiceHandler(api))
+	server := restServer(mux)
 	defer server.Close()
 	return runCLI(t, answer, append([]string{"--endpoint", server.URL, "firewall"}, args...)...)
 }
@@ -55,14 +67,16 @@ func runFirewall(t *testing.T, api *firewallAPI, terminal bool, answer string, a
 func TestFirewallListScope(t *testing.T) {
 	for _, tc := range []struct {
 		name, project, vm string
+		noVMs             bool
 		args              []string
 	}{
-		{"the active project", "projects/p", "", nil},
-		{"another project", "projects/other", "", []string{"--project", "projects/other"}},
-		{"a VM, which can be in another project", "", "virtual-machines/v", []string{"--vm", "virtual-machines/v"}},
+		{"the active project", "projects/p", "", false, nil},
+		{"another project", "projects/other", "", false, []string{"--project", "projects/other"}},
+		{"a VM, which can be in another project", "projects/other", "virtual-machines/v", false, []string{"--vm", "virtual-machines/v"}},
+		{"a VM that the key cannot read", "projects/p", "virtual-machines/v", true, []string{"--vm", "virtual-machines/v"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api := &firewallAPI{}
+			api := &firewallAPI{noVMs: tc.noVMs}
 			got := runFirewall(t, api, false, "", append([]string{"list"}, tc.args...)...)
 			if got.code != 0 || api.listed.GetProjectName() != tc.project || api.listed.GetTargetVm() != tc.vm {
 				t.Fatalf("code %d, asked for %v:\n%s", got.code, api.listed, got.stderr)

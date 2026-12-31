@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/AES-Services/metalhost-cli/internal/config"
-	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/iam/v1"
-	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/project/v1"
+	iamv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/iam/v1"
+	projectv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/project/v1"
 )
 
 func TestLoginGoesToTheAPIOfTheProfile(t *testing.T) {

@@ -307,11 +307,11 @@ func dropEmptyColumns(cols []column, rows [][]string) ([]column, [][]string) {
 
 // defaultText is what a field of a list means when the API leaves it out.
 var defaultText = map[protoreflect.FullName]string{
-	"aes.network.v1.FirewallRule.action":         "allow",
-	"aes.network.v1.FirewallRule.sources":        "any",
-	"aes.network.v1.SecurityGroupRule.action":    "allow",
-	"aes.network.v1.SecurityGroupRule.direction": "ingress",
-	"aes.network.v1.FirewallRule.direction":      "ingress",
+	"metalhost.network.v1.FirewallRule.action":         "allow",
+	"metalhost.network.v1.FirewallRule.sources":        "any",
+	"metalhost.network.v1.SecurityGroupRule.action":    "allow",
+	"metalhost.network.v1.SecurityGroupRule.direction": "ingress",
+	"metalhost.network.v1.FirewallRule.direction":      "ingress",
 }
 
 // renderRecord prints a single resource as aligned key: value lines, recursing
@@ -391,10 +391,10 @@ var switches = map[string]bool{
 
 // hiddenFields are of no use to a reader of the table. JSON and YAML have them.
 var hiddenFields = map[protoreflect.FullName]bool{
-	"aes.ops.v1.Operation.temporal_workflow_id": true,
-	"aes.ops.v1.Operation.temporal_run_id":      true,
-	"aes.ops.v1.Operation.retry_limit":          true,
-	"aes.ops.v1.Operation.retry_count_used":     true,
+	"metalhost.ops.v1.Operation.temporal_workflow_id": true,
+	"metalhost.ops.v1.Operation.temporal_run_id":      true,
+	"metalhost.ops.v1.Operation.retry_limit":          true,
+	"metalhost.ops.v1.Operation.retry_count_used":     true,
 }
 
 // flattenField flattens a single (set) field into key/value pairs, recursing one level into
@@ -443,7 +443,7 @@ var operationFacts = map[string]bool{
 func mapPairs(key string, fd protoreflect.FieldDescriptor, entries protoreflect.Map) [][2]string {
 	var pairs [][2]string
 	entries.Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
-		if fd.FullName() == "aes.ops.v1.Operation.metadata" && !operationFacts[k.String()] {
+		if fd.FullName() == "metalhost.ops.v1.Operation.metadata" && !operationFacts[k.String()] {
 			return true
 		}
 		text := "{…}"
@@ -484,20 +484,20 @@ func listText(fd protoreflect.FieldDescriptor, list protoreflect.List, limit int
 // entryTexts says how one entry of a repeated message reads inside a line. Without a text here a
 // cell holds the number of entries.
 var entryTexts = map[protoreflect.FullName]func(protoreflect.Message) string{
-	"aes.network.v1.PortMapping": func(m protoreflect.Message) string {
+	"metalhost.network.v1.PortMapping": func(m protoreflect.Message) string {
 		return portText(intField(m, "port"), intField(m, "end_port"), enumOrString(m, "protocol"))
 	},
-	"aes.network.v1.LoadBalancerListener": func(m protoreflect.Message) string {
+	"metalhost.network.v1.LoadBalancerListener": func(m protoreflect.Message) string {
 		text := portText(intField(m, "port"), 0, enumOrString(m, "protocol"))
 		if backend := intField(m, "backend_port"); backend != 0 && backend != intField(m, "port") {
 			text += fmt.Sprintf("→%d", backend)
 		}
 		return text
 	},
-	"aes.network.v1.VpcDatacenterMembership": func(m protoreflect.Message) string {
+	"metalhost.network.v1.VpcDatacenterMembership": func(m protoreflect.Message) string {
 		return shortName(stringField(m, "datacenter_name"))
 	},
-	"aes.network.v1.VmNetworkAddress": func(m protoreflect.Message) string {
+	"metalhost.network.v1.VmNetworkAddress": func(m protoreflect.Message) string {
 		return stringField(m, "address")
 	},
 }
@@ -548,153 +548,153 @@ func enumOrString(m protoreflect.Message, name string) string {
 // comes first and the id stays beside it for the commands that take it. A dotted name reads a
 // field of a nested message, and a text after = is the header.
 var listColumns = map[protoreflect.FullName][]string{
-	"aes.compute.v1.VirtualMachine": {
+	"metalhost.compute.v1.VirtualMachine": {
 		"hostname", "name", "state", "datacenter_name", "vcpus", "ram_gib", "public_ipv4", "private_ipv4", "gpu_model", "gpu_count",
 	},
-	"aes.compute.v1.DeletedVirtualMachine": {
+	"metalhost.compute.v1.DeletedVirtualMachine": {
 		"hostname", "name", "datacenter_name", "vcpus", "ram_gib", "create_time_unix=CREATED", "delete_time_unix", "spend_minor_decimal",
 	},
-	"aes.compute.v1.VMUtilization": {"virtual_machine_name=NAME", "cpu_pct", "mem_pct", "gpu_pct", "idle_days"},
-	"aes.compute.v1.VmSnapshot": {
+	"metalhost.compute.v1.VMUtilization": {"virtual_machine_name=NAME", "cpu_pct", "mem_pct", "gpu_pct", "idle_days"},
+	"metalhost.compute.v1.VmSnapshot": {
 		"name", "display_name", "state", "source_vm=VM", "size_gib", "monthly_cost_minor_decimal=MONTHLY", "create_time_unix", "error_message=ERROR",
 	},
-	"aes.catalog.v1.Datacenter": {"name", "display_name", "state", "vm_install_iso_offered=VM_FROM_ISO"},
-	"aes.storage.v1.Disk": {
+	"metalhost.catalog.v1.Datacenter": {"name", "display_name", "state", "vm_install_iso_offered=VM_FROM_ISO"},
+	"metalhost.storage.v1.Disk": {
 		"name", "display_name", "state", "size_gib", "attached_vm=VM", "datacenter_name", "create_time_unix", "state_message=MESSAGE",
 	},
-	"aes.storage.v1.DiskSnapshot": {
+	"metalhost.storage.v1.DiskSnapshot": {
 		"name", "display_name", "state", "source_disk=DISK", "size_gib", "datacenter_name", "create_time_unix",
 	},
-	"aes.storage.v1.SnapshotSchedule": {
+	"metalhost.storage.v1.SnapshotSchedule": {
 		"name", "display_name", "enabled", "cadence", "target", "retention_count=KEEP", "next_run_at_unix", "last_run_status", "last_run_error",
 	},
-	"aes.storage.v1.FileShare": {
+	"metalhost.storage.v1.FileShare": {
 		"name", "display_name", "state", "size_gib", "network_name=NETWORK", "datacenter_name", "create_time_unix",
 	},
-	"aes.network.v1.Network": {
+	"metalhost.network.v1.Network": {
 		"name", "display_name", "state", "subnet_cidr_v4=IPV4_RANGE", "subnet_cidr_v6=IPV6_RANGE", "vpc_name=VPC", "datacenter_name", "create_time_unix",
 	},
-	"aes.network.v1.Vpc": {"name", "display_name", "datacenters", "create_time"},
-	"aes.network.v1.VpcSubnet": {
+	"metalhost.network.v1.Vpc": {"name", "display_name", "datacenters", "create_time"},
+	"metalhost.network.v1.VpcSubnet": {
 		"name", "display_name", "ipv4_range", "ipv6_range", "datacenters", "create_time",
 	},
-	"aes.network.v1.PublicIp": {
+	"metalhost.network.v1.PublicIp": {
 		"ip_address", "name", "display_name", "state", "target_vm=VM", "target_lb=LOAD_BALANCER", "reserved", "datacenter_name",
 	},
-	"aes.network.v1.VmPublicIpv4": {
+	"metalhost.network.v1.VmPublicIpv4": {
 		"ip_address", "name", "mode", "main", "private_ipv4", "reserved", "state", "guest_status=GUEST", "guest_command",
 	},
-	"aes.network.v1.FirewallRule": {
+	"metalhost.network.v1.FirewallRule": {
 		"name", "display_name", "state", "direction", "action", "ports", "sources", "destinations", "target_vm=VM", "priority",
 	},
-	"aes.network.v1.SecurityGroup": {
+	"metalhost.network.v1.SecurityGroup": {
 		"name", "display_name", "state", "rules", "member_vms=VMS", "datacenter_name", "create_time_unix",
 	},
-	"aes.network.v1.SecurityGroupRule": {
+	"metalhost.network.v1.SecurityGroupRule": {
 		"direction", "action", "protocol", "port", "cidr", "security_group", "ip_family", "priority",
 	},
-	"aes.network.v1.LoadBalancer": {
+	"metalhost.network.v1.LoadBalancer": {
 		"name", "display_name", "public_ipv4", "listeners", "backend_interface_ids=BACKENDS", "reconciliation.phase=STATUS", "network_name=NETWORK", "datacenter_name",
 	},
-	"aes.network.v1.LoadBalancerListener": {"port", "backend_port", "protocol", "health_check.port=HEALTH_CHECK_PORT"},
-	"aes.network.v1.LoadBalancerBackendHealth": {
+	"metalhost.network.v1.LoadBalancerListener": {"port", "backend_port", "protocol", "health_check.port=HEALTH_CHECK_PORT"},
+	"metalhost.network.v1.LoadBalancerBackendHealth": {
 		"interface_id", "listener_port", "state", "last_check_time",
 	},
-	"aes.wallet.v1.PaymentMethod": {
+	"metalhost.wallet.v1.PaymentMethod": {
 		"name", "type", "brand", "last4", "exp_month", "exp_year", "is_default=DEFAULT",
 	},
-	"aes.wallet.v1.PublicMeterRate": {"meter", "display_name", "unit_price_minor_decimal=PRICE", "currency", "effective_at_unix"},
-	"aes.wallet.v1.UsageRow": {
+	"metalhost.wallet.v1.PublicMeterRate": {"meter", "display_name", "unit_price_minor_decimal=PRICE", "currency", "effective_at_unix"},
+	"metalhost.wallet.v1.UsageRow": {
 		"bucket_start_unix=FROM", "meter", "resource_label=RESOURCE", "project_name=PROJECT", "datacenter_name", "quantity", "unit", "cost_minor",
 	},
-	"aes.wallet.v1.Invoice": {
+	"metalhost.wallet.v1.Invoice": {
 		"name", "period_start_unix=FROM", "period_end_unix=TO", "status", "amount_minor", "amount_due_minor",
 	},
-	"aes.wallet.v1.InvoiceLineItem": {
+	"metalhost.wallet.v1.InvoiceLineItem": {
 		"display_name", "meter", "quantity", "unit_price_minor_decimal=PRICE", "amount_minor", "tax_minor", "project_name=PROJECT",
 	},
-	"aes.wallet.v1.ProjectSpend": {"display_name", "project_name=PROJECT", "cost_minor"},
-	"aes.ops.v1.Operation": {
+	"metalhost.wallet.v1.ProjectSpend": {"display_name", "project_name=PROJECT", "cost_minor"},
+	"metalhost.ops.v1.Operation": {
 		"name", "kind", "state", "principal", "create_time_unix", "update_time_unix=UPDATED", "error_message=ERROR",
 	},
-	"aes.iam.v1.ApiKey": {
+	"metalhost.iam.v1.ApiKey": {
 		"key_prefix", "name", "display_name", "scope_project=PROJECT", "create_time_unix", "expires_at_unix", "revoked_at_unix",
 	},
-	"aes.iam.v1.Session": {
+	"metalhost.iam.v1.Session": {
 		"name", "source", "ip_address", "is_current=CURRENT", "create_time_unix", "last_used_at_unix", "expires_at_unix",
 	},
-	"aes.iam.v1.MFADevice":    {"name", "display_name", "type", "state", "enrolled_at_unix", "last_used_at_unix"},
-	"aes.iam.v1.Notification": {"id", "summary", "actor", "outcome", "read", "timestamp_unix"},
-	"aes.monitoring.v1.AlertRule": {
+	"metalhost.iam.v1.MFADevice":    {"name", "display_name", "type", "state", "enrolled_at_unix", "last_used_at_unix"},
+	"metalhost.iam.v1.Notification": {"id", "summary", "actor", "outcome", "read", "timestamp_unix"},
+	"metalhost.monitoring.v1.AlertRule": {
 		"id", "spec.display_name=NAME", "spec.enabled=ENABLED", "spec.metric_id=METRIC", "spec.severity=SEVERITY", "sync_status", "sync_error", "last_evaluated_at_unix",
 	},
-	"aes.monitoring.v1.AlertInstance": {
+	"metalhost.monitoring.v1.AlertInstance": {
 		"rule_id", "vm_name=VM", "load_balancer_name=LOAD_BALANCER", "condition", "health", "incident_id", "transition_time_unix=SINCE",
 	},
-	"aes.monitoring.v1.AlertDestination": {
+	"metalhost.monitoring.v1.AlertDestination": {
 		"name", "display_name", "kind", "enabled", "verification_status=VERIFICATION", "last_test.state=LAST_TEST",
 	},
-	"aes.monitoring.v1.Incident": {
+	"metalhost.monitoring.v1.Incident": {
 		"id", "state", "snapshot.rule_name=RULE", "snapshot.severity=SEVERITY", "vm_display_name=VM", "load_balancer_display_name=LOAD_BALANCER", "opened_at_unix", "closed_at_unix", "acknowledged_by",
 	},
-	"aes.monitoring.v1.IncidentTransition": {"create_time_unix=AT", "kind", "principal", "snapshot.value=VALUE"},
-	"aes.monitoring.v1.MetricQuality":      {"metric_id=METRIC", "status", "observed_at_unix=LAST_SAMPLE"},
-	"aes.monitoring.v1.MetricDescriptor":   {"id", "display_name", "unit", "source", "description"},
-	"aes.support.v1.Ticket": {
+	"metalhost.monitoring.v1.IncidentTransition": {"create_time_unix=AT", "kind", "principal", "snapshot.value=VALUE"},
+	"metalhost.monitoring.v1.MetricQuality":      {"metric_id=METRIC", "status", "observed_at_unix=LAST_SAMPLE"},
+	"metalhost.monitoring.v1.MetricDescriptor":   {"id", "display_name", "unit", "source", "description"},
+	"metalhost.support.v1.Ticket": {
 		"name", "subject", "status", "priority", "category", "created_at", "last_activity_at",
 	},
-	"aes.baremetal.v1.BareMetalSkuOffer": {
+	"metalhost.baremetal.v1.BareMetalSkuOffer": {
 		"term_months", "monthly_price_minor", "default_monthly_total_minor", "gpu_hour_price",
 	},
-	"aes.baremetal.v1.BareMetalOrderLine": {
+	"metalhost.baremetal.v1.BareMetalOrderLine": {
 		"server.name", "sku_display_name", "state", "term_months", "line_monthly_minor", "eta_business_days", "status_message",
 	},
-	"aes.baremetal.v1.BareMetalOrderStep":  {"step", "status", "at_unix", "detail"},
-	"aes.baremetal.v1.BareMetalOrderEvent": {"at_unix", "step", "message"},
-	"aes.baremetal.v1.BareMetalQuote": {
+	"metalhost.baremetal.v1.BareMetalOrderStep":  {"step", "status", "at_unix", "detail"},
+	"metalhost.baremetal.v1.BareMetalOrderEvent": {"at_unix", "step", "message"},
+	"metalhost.baremetal.v1.BareMetalQuote": {
 		"reference", "name", "state", "monthly_total_minor", "prepayment_total_minor", "valid_until_unix", "order_name",
 	},
-	"aes.baremetal.v1.BareMetalQuoteLine": {
+	"metalhost.baremetal.v1.BareMetalQuoteLine": {
 		"line_no", "sku_display_name", "quantity", "stock.state", "stock.eta_business_days", "in_stock_quantity", "later_eta_business_days", "unavailable_quantity", "term_months", "server_monthly_minor", "ipv4_monthly_minor", "prepayment_minor",
 	},
-	"aes.baremetal.v1.BareMetalCommitment": {
+	"metalhost.baremetal.v1.BareMetalCommitment": {
 		"name", "lease_name", "state", "term_months", "month_to_month", "monthly_price_minor", "term_end_date", "end_effective_date",
 	},
-	"aes.baremetal.v1.BareMetalScheduleLine": {
+	"metalhost.baremetal.v1.BareMetalScheduleLine": {
 		"due_date", "kind", "amount_minor", "state", "period_start_date", "period_end_date", "invoice_number",
 	},
-	"aes.baremetal.v1.BurnInCheck":   {"name", "passed", "detail"},
-	"aes.quota.v1.ProjectQuotaUsage": {"quota_key", "current_usage", "effective_limit", "limit_source"},
+	"metalhost.baremetal.v1.BurnInCheck":   {"name", "passed", "detail"},
+	"metalhost.quota.v1.ProjectQuotaUsage": {"quota_key", "current_usage", "effective_limit", "limit_source"},
 	// The other commands take an ISO by its object key.
-	"aes.baremetal.v1.ISOFile": {"object_key", "status", "uploaded_at_unix", "error_message"},
-	"aes.baremetal.v1.BareMetalHandoverReport": {
+	"metalhost.baremetal.v1.ISOFile": {"object_key", "status", "uploaded_at_unix", "error_message"},
+	"metalhost.baremetal.v1.BareMetalHandoverReport": {
 		"category", "description", "reported_at_unix", "resolved", "resolution", "resolution_note",
 	},
-	"aes.invoicing.v1.Invoice": {
+	"metalhost.invoicing.v1.Invoice": {
 		"number", "name", "kind", "status", "total_minor", "amount_due_minor", "due_date", "overdue",
 	},
-	"aes.invoicing.v1.InvoiceLine": {
+	"metalhost.invoicing.v1.InvoiceLine": {
 		"description", "service_period_start_date", "service_period_end_date", "amount_minor", "tax_minor",
 	},
 }
 
 // listTitles names results by the CLI's word for them, where the field that holds them has another.
 var listTitles = map[protoreflect.FullName]string{
-	"aes.baremetal.v1.BareMetalBuildQuote": "saved prices",
-	"aes.baremetal.v1.BareMetalCommitment": "contracts",
-	"aes.storage.v1.DiskSnapshot":          "disk backups",
-	"aes.compute.v1.VmSnapshot":            "VM backups",
-	"aes.compute.v1.VirtualMachine":        "VMs",
-	"aes.compute.v1.DeletedVirtualMachine": "deleted VMs",
-	"aes.iam.v1.MFADevice":                 "MFA devices",
-	"aes.iam.v1.ApiKey":                    "API keys",
-	"aes.compute.v1.SSHKey":                "SSH keys",
-	"aes.baremetal.v1.ISOFile":             "ISOs",
-	"aes.network.v1.Vpc":                   "VPCs",
-	"aes.network.v1.PublicIp":              "public IP addresses",
-	"aes.network.v1.VmPublicIpv4":          "public IPv4 addresses",
-	"aes.wallet.v1.UsageRow":               "usage",
-	"aes.wallet.v1.Invoice":                "statements",
+	"metalhost.baremetal.v1.BareMetalBuildQuote": "saved prices",
+	"metalhost.baremetal.v1.BareMetalCommitment": "contracts",
+	"metalhost.storage.v1.DiskSnapshot":          "disk backups",
+	"metalhost.compute.v1.VmSnapshot":            "VM backups",
+	"metalhost.compute.v1.VirtualMachine":        "VMs",
+	"metalhost.compute.v1.DeletedVirtualMachine": "deleted VMs",
+	"metalhost.iam.v1.MFADevice":                 "MFA devices",
+	"metalhost.iam.v1.ApiKey":                    "API keys",
+	"metalhost.compute.v1.SSHKey":                "SSH keys",
+	"metalhost.baremetal.v1.ISOFile":             "ISOs",
+	"metalhost.network.v1.Vpc":                   "VPCs",
+	"metalhost.network.v1.PublicIp":              "public IP addresses",
+	"metalhost.network.v1.VmPublicIpv4":          "public IPv4 addresses",
+	"metalhost.wallet.v1.UsageRow":               "usage",
+	"metalhost.wallet.v1.Invoice":                "statements",
 }
 
 // column is one table column: a field, or the path to a field of a nested message.
@@ -715,9 +715,9 @@ func (c column) value(item protoreflect.Message) string {
 		return text
 	}
 	switch {
-	case fd.FullName() == "aes.network.v1.SecurityGroupRule.port":
+	case fd.FullName() == "metalhost.network.v1.SecurityGroupRule.port":
 		return portText(intField(item, "port"), intField(item, "end_port"), "")
-	case fd.FullName() == "aes.network.v1.SecurityGroupRule.cidr" && !item.Has(fd) && stringField(item, "security_group") == "":
+	case fd.FullName() == "metalhost.network.v1.SecurityGroupRule.cidr" && !item.Has(fd) && stringField(item, "security_group") == "":
 		return "any"
 	case fd.IsList() && fd.Name() == "backend_interface_ids", fd.IsList() && fd.Name() == "member_vms":
 		return fmt.Sprint(item.Get(fd).List().Len())

@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/AES-Services/metalhost-cli/internal/output"
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
 )
 
 func newOpsCommand(opts *rootOptions) *cobra.Command {

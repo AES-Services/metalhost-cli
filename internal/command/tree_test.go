@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,7 +50,7 @@ func TestCommandsRefuseExtraWords(t *testing.T) {
 // A script that says `vm stopp web-1` has to notice that nothing was stopped.
 func TestGroupsRefuseUnknownSubcommands(t *testing.T) {
 	stubBrowser(t, nil)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := restServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("sent %s", r.URL.Path)
 		w.WriteHeader(http.StatusTeapot)
 	}))

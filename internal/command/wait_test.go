@@ -3,17 +3,16 @@ package command
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1/networkv1connect"
-	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1"
-	"github.com/AES-Services/metalhost-sdk/gen/go/aes/ops/v1/opsv1connect"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1/networkv1connect"
+	opsv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1"
+	"github.com/AES-Services/metalhost-sdk/gen/go/metalhost/ops/v1/opsv1connect"
 )
 
 // waitAPI answers with an operation that is running for the first two reads.
@@ -73,7 +72,7 @@ func TestWaitForAnOperationThatIsOnlyNamed(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.Handle(networkv1connect.NewNetworkServiceHandler(api))
 			mux.Handle(opsv1connect.NewOperationsServiceHandler(api))
-			server := httptest.NewServer(mux)
+			server := restServer(mux)
 			t.Cleanup(server.Close)
 			args := append([]string{"--endpoint", server.URL, "--format", "json", "--region", "datacenters/d"}, tc.args...)
 			if tc.wait {

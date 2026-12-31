@@ -8,8 +8,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/spf13/cobra"
 
-	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1"
-	networkv1connect "github.com/AES-Services/metalhost-sdk/gen/go/aes/network/v1/networkv1connect"
+	networkv1 "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1"
+	networkv1connect "github.com/AES-Services/metalhost-sdk/gen/go/metalhost/network/v1/networkv1connect"
 )
 
 // A network is a subnet of a VPC, published in one datacenter. No single call deletes one: the VPC
